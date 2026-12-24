@@ -343,14 +343,15 @@ public interface IConnectionPipeline
 Default v1 stages (in order):
 1. **ResolveCredentialsStage** (Order: 100) — resolves credentials via inheritance chain. If connection CredentialMode is `Own`, look up connection-specific credentials. If `Inherit` (default), walk up the group tree: connection → parent group → grandparent → root. First group with stored credentials wins. If `Prompt` or nothing found, prompt the user; a login typed because none was found can be remembered once the server accepted it (`RememberLoginStage`). Resolved credentials are set on `ConnectionContext.ResolvedPassword`.
 2. **CreateHostStage** (Order: 200) — instantiate the correct `IProtocolHost` based on protocol type
-3. **ConnectStage** (Order: 300) — call `Host.ConnectAsync()`, handle errors
-4. **PublishConnectedStage** (Order: 400) — publish `ConnectionEstablishedEvent` to event bus
-5. **UpdateRecentsStage** (Order: 500) — record connection in recent history
-6. **AuditStage** (Order: 900) — log connection attempt to audit trail
+3. **ConnectStage** (Order: 300) — call `Host.ConnectAsync()`, publish `ConnectionEstablishedEvent` or `ConnectionFailedEvent`
+4. **UpdateRecentsStage** (Order: 400) — record connection in recent history
+5. **RememberLoginStage** (Order: 450) — save a password typed in the prompt, if asked to and if it is the one that signed the person in
+
+The audit log is not a stage: `AuditTrail` listens to the event bus.
 
 Future stages that slot in without touching existing code:
 - **HealthCheckStage** (Order: 150) — ping host before connecting, skip if unreachable
-- **SessionMonitorStage** (Order: 450) — start latency polling after connection
+- **SessionMonitorStage** (Order: 500) — start latency polling after connection
 - **SecureShareStage** — log shared connection access
 
 ### Connection Query Interface
