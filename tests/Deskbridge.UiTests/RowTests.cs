@@ -192,6 +192,57 @@ public sealed class RowTests
     });
 
     [Fact]
+    public Task EveryFieldBelowTheList_IsSaved_AndShownAsSaved() => Run(async ui =>
+    {
+        await ui.MouseClick(ui.Row("jump"));
+        await Change("ConnectionNameTextBox", " Jump host ");
+        await Change("HostnameTextBox", "new.example");
+        await Change("PortTextBox", "3390");
+        await Change("UsernameTextBox", @"CORP\alice");
+
+        ui.Rows().Should().Contain("Jump host");
+        Text("UsernameTextBox").Should().Be("alice");
+        Text("DomainTextBox").Should().Be("CORP");
+        await Change("DomainTextBox", "LAB");
+
+        var saved = OnDisk(ui, "Jump host");
+        (saved.Hostname, saved.Port, saved.Username, saved.Domain).Should().Be(("new.example", 3390, "alice", "LAB"));
+        saved.DisplaySettings!.Width.Should().Be(1600, "what is not shown here stays");
+        var login = ui.Credentials.GetForConnection(saved)!;
+        (login.UserName, login.Domain, login.Password).Should().Be(("alice", "LAB", "secret"));
+
+        // Another row and back: the fields are filled from what was saved.
+        await ui.MouseClick(ui.Row("front"));
+        Text("HostnameTextBox").Should().Be("front.example");
+        await ui.MouseClick(ui.Row("Jump host"));
+        string.Join(' ', Text("HostnameTextBox"), Text("PortTextBox"), Text("UsernameTextBox"), Text("DomainTextBox"))
+            .Should().Be("new.example 3390 alice LAB");
+
+        await Change("ConnectionNameTextBox", "");
+        Text("ConnectionNameTextBox").Should().Be("new.example", "a connection without a name is called after its host");
+
+        string Text(string field) => ui.Field<TextBox>(field).Text;
+        async Task Change(string field, string text)
+        {
+            await ui.Type(ui.Field<TextBox>(field), text);
+            await ui.Press(Key.Enter, on: ui.Field<TextBox>(field));
+        }
+    });
+
+    [Fact]
+    public Task AChangeElsewhere_LeavesTheSelectionAlone() => Run(async ui =>
+    {
+        await ui.MouseClick(ui.Row("jump"));
+
+        ui.Store.Save(new ConnectionModel { Name = "added", Hostname = "added.example" });
+        ui.Get<IEventBus>().Publish(new ConnectionDataChangedEvent());
+        await Ui.Until(() => ui.Rows().Contains("added"), "the new row");
+
+        ui.Tree.SelectedItems.Should().ContainSingle().Which.Name.Should().Be("jump");
+        ui.Field<TextBox>("HostnameTextBox").Text.Should().Be("jump.example");
+    });
+
+    [Fact]
     public Task APortThatIsNoNumber_IsTakenBack_AndExplained() => Run(async ui =>
     {
         await ui.MouseClick(ui.Row("jump"));
@@ -294,6 +345,7 @@ public sealed class RowTests
 
         await ui.Click("Remove the saved password");
         Saved().Should().BeNull();
+        ui.Named<System.Windows.Controls.Button>("No password").IsVisible.Should().BeTrue();
 
         async Task Change(string password, Key end)
         {

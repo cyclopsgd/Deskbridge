@@ -1,3 +1,5 @@
+using Deskbridge.Core.Settings;
+
 namespace Deskbridge.UiTests;
 
 public sealed class StartupTests
@@ -26,6 +28,37 @@ public sealed class StartupTests
             ui.SettingsOnDisk().LegacyLoginsCopied.Should().Be(done);
             return Task.CompletedTask;
         });
+
+    [Fact]
+    public Task SettingsFromLastTime_AreShown_AndClosingKeepsThem()
+    {
+        AppSettings before = null!;
+        return Ui.Run(
+            o => o.Settings = s => before = s with
+            {
+                Window = s.Window with { SidebarWidth = 345 },
+                Security = new SecuritySettingsRecord(25, LockOnMinimise: true, RequireMasterPassword: false, CountSessionActivity: true),
+                Appearance = new AppearanceRecord(TextScale.Large),
+                BulkOperations = new BulkOperationsRecord(ConfirmBeforeBulkOperations: false, GdiWarningThreshold: 20),
+                Uninstall = new UninstallRecord(CleanUpOnUninstall: true),
+                PropertiesPanel = new PropertiesPanelRecord(IsConnectionCardExpanded: false),
+                Update = new UpdateSettingsRecord(UseBetaChannel: true),
+            },
+            async ui =>
+            {
+                var main = ui.Main;
+                (main.AutoLockTimeoutMinutes, main.LockOnMinimise, main.RequireMasterPassword, main.CountSessionActivity)
+                    .Should().Be((25, true, false, true));
+                (main.TextScale, main.ConfirmBeforeBulkOperations, main.GdiWarningThreshold, main.CleanUpOnUninstall)
+                    .Should().Be((TextScale.Large, false, 20, true));
+                (main.SidebarWidth, ui.Tree.IsConnectionCardExpanded, ui.Tree.IsCredentialsCardExpanded).Should().Be((345, false, true));
+
+                await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
+                await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
+
+                ui.SettingsOnDisk().Should().BeEquivalentTo(before, o => o.Excluding(s => s.LegacyLoginsCopied));
+            });
+    }
 
     [Fact]
     public Task SavedConnections_AreInTheList() => Ui.Run(

@@ -101,6 +101,7 @@ public sealed class SessionTests
         await Ui.Until(() => ui.Main.Tabs.Count == 0, "the tab to close");
         await ui.Settle();
         Ui.TextIn(ui.Window).Should().Contain("New Connection");
+        (ui.Main.StatusText, ui.Main.StatusSecondary).Should().Be(("Ready", ""));
 
         await ui.Open("one");
         ui.Visible().Should().Equal("one");

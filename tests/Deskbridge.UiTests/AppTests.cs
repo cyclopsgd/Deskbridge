@@ -33,6 +33,10 @@ public sealed class AppTests
             ui.Main.LockOnMinimise = true;
             await Ui.Until(() => ui.SettingsOnDisk().Security.LockOnMinimise, "the setting to be saved");
             ui.SettingsOnDisk().Security.RequireMasterPassword.Should().BeTrue("the others stay as they were");
+
+            ui.Main.AutoLockTimeoutMinutes = 40;
+            await ui.Settle();
+            ui.Get<IdleLockService>().Interval.Should().Be(TimeSpan.FromMinutes(40), "it counts at once, not after a restart");
         });
 
     [Fact]

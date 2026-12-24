@@ -88,6 +88,10 @@ public sealed class ConnectAllTests
         // projected (3 + 2 = 5) ≤ threshold (100) → no confirm → publishes for both descendants.
         await sut.ConnectAllCommand.ExecuteAsync(group);
         bus.Received(2).Publish(Arg.Any<ConnectionRequestedEvent>());
+
+        // ...and again: the first time leaves nothing behind that blocks the second.
+        await sut.ConnectAllCommand.ExecuteAsync(group);
+        bus.Received(4).Publish(Arg.Any<ConnectionRequestedEvent>());
     }
 
     [Fact]

@@ -58,6 +58,30 @@ public sealed class WindowTests
     });
 
     [Fact]
+    public Task AFolderThatWasClosed_StaysClosed()
+    {
+        var (open, closed) = (new ConnectionGroup { Id = Guid.NewGuid(), Name = "open" }, new ConnectionGroup { Id = Guid.NewGuid(), Name = "closed" });
+        return Ui.Run(
+            o =>
+            {
+                o.Groups.AddRange([open, closed]);
+                o.Connections.Add(new ConnectionModel { Name = "one", Hostname = "one", GroupId = open.Id });
+                o.Connections.Add(new ConnectionModel { Name = "two", Hostname = "two", GroupId = closed.Id });
+                o.Settings = s => s with { PropertiesPanel = new PropertiesPanelRecord(CollapsedGroups: [closed.Id]) };
+            },
+            async ui =>
+            {
+                ui.Rows().Should().BeEquivalentTo("open", "one", "closed");
+                await ui.DoubleClick(ui.Row("open"));
+
+                await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
+                await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
+
+                ui.SettingsOnDisk().PropertiesPanel!.CollapsedGroups.Should().BeEquivalentTo([open.Id, closed.Id]);
+            });
+    }
+
+    [Fact]
     public Task ClosingTheWindow_SavesTheFieldBeingTypedIn() => Ui.Run(
         o => o.Connections.Add(new ConnectionModel { Name = "one", Hostname = "one.example" }),
         async ui =>

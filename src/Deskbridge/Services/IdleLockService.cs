@@ -191,6 +191,9 @@ public sealed class IdleLockService : IDisposable
     /// <summary>Exposes the timer's running state to tests without letting them poke Tick intervals.</summary>
     internal bool IsTimerRunning => _timer.IsEnabled;
 
+    /// <summary>How long the timer is set to run, for tests.</summary>
+    internal TimeSpan Interval => _timer.Interval;
+
     /// <summary>
     /// Walks up the visual tree first (for visual-tree descendants like the
     /// AxHost's rendered Win32 content) then the logical tree (for cases where
@@ -204,7 +207,8 @@ public sealed class IdleLockService : IDisposable
         for (int i = 0; i < 64 && d is not null; i++)
         {
             if (d is T t) return t;
-            var parent = VisualTreeHelper.GetParent(d);
+            // Formatted text (Run, Hyperlink) is no visual, and VisualTreeHelper throws on it.
+            var parent = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : null;
             if (parent is null)
             {
                 parent = LogicalTreeHelper.GetParent(d);
