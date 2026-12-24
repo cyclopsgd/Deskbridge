@@ -4,6 +4,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Deskbridge.Core.Settings;
+using Deskbridge.Tests.Fakes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Wpf.Ui.Controls;
@@ -24,7 +25,7 @@ internal sealed class Ui
     public required string Folder { get; init; }
 
     public required FakeServer Server { get; init; }
-    public required FakeCredentials Credentials { get; init; }
+    public required InMemoryCredentials Credentials { get; init; }
     public required FakePassword Password { get; init; }
 
     public T Get<T>() where T : notnull => Services.GetRequiredService<T>();
@@ -74,7 +75,7 @@ internal sealed class Ui
         options.PrepareFolder?.Invoke(folder);
 
         var server = new FakeServer();
-        var credentials = new FakeCredentials();
+        var credentials = new InMemoryCredentials();
         var password = new FakePassword { Value = options.Password };
         var update = Substitute.For<IUpdateService>();
 

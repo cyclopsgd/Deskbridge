@@ -81,4 +81,24 @@ public sealed class ViewportMeasurementTests
     {
         ViewportMeasurement.GetDpiPercent(scaleFactor).Should().Be(expected);
     }
+
+    [Fact]
+    public void ChooseDesktopSize_ASizeSetOnTheConnection_WinsAndStays()
+    {
+        var chosen = new Deskbridge.Core.Models.DisplaySettings { Width = 1600, Height = 900, SmartSizing = true };
+
+        ViewportMeasurement.ChooseDesktopSize(chosen, 1200, 700)
+            .Should().Be(new DesktopSize(1600, 896, ScaleToFit: true, FollowsWindow: false));
+    }
+
+    [Fact]
+    public void ChooseDesktopSize_Otherwise_FollowsTheWindow()
+    {
+        var unset = new Deskbridge.Core.Models.DisplaySettings { Width = 1600 };
+
+        ViewportMeasurement.ChooseDesktopSize(unset, 1200, 704)
+            .Should().Be(new DesktopSize(1200, 704, ScaleToFit: false, FollowsWindow: true));
+        ViewportMeasurement.ChooseDesktopSize(null, null, null)
+            .Should().Be(new DesktopSize(1920, 1080, ScaleToFit: true, FollowsWindow: true));
+    }
 }

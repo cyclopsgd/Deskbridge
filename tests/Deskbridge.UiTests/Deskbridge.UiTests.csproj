@@ -10,6 +10,9 @@
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Deskbridge.Tests\Fakes\InMemoryCredentials.cs" Link="Harness\InMemoryCredentials.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="FluentAssertions" />
     <PackageReference Include="NSubstitute" />

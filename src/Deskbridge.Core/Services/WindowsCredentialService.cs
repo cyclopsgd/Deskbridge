@@ -109,7 +109,12 @@ public sealed class WindowsCredentialService : ICredentialService
         }
     }
 
-    public NetworkCredential? ResolveInherited(ConnectionModel connection, IConnectionStore connectionStore)
+    public NetworkCredential? ResolveInherited(ConnectionModel connection, IConnectionStore connectionStore) =>
+        NearestGroupLogin(connection, connectionStore, GetForGroup);
+
+    /// <summary>The login of the connection's group, or else of the nearest group above that has one.</summary>
+    internal static NetworkCredential? NearestGroupLogin(
+        ConnectionModel connection, IConnectionStore connectionStore, Func<Guid, NetworkCredential?> loginOf)
     {
         // Walk the group parent chain, guarding against cycles (bad data can produce
         // infinite loops otherwise: group A.Parent=B, B.Parent=A).
@@ -123,7 +128,7 @@ public sealed class WindowsCredentialService : ICredentialService
                 break;
             }
 
-            var cred = GetForGroup(groupId.Value);
+            var cred = loginOf(groupId.Value);
             if (cred is not null)
                 return cred;
 

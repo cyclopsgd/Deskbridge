@@ -22,6 +22,17 @@ public sealed class UpdateServiceTests
     /// <see cref="IUpdateService.CheckForUpdatesAsync"/> returns false immediately
     /// without attempting any network calls.
     /// </summary>
+    [Theory]
+    [InlineData(false, "stable")]
+    [InlineData(true, "beta")]
+    public void Options_FollowTheChosenChannel_AndNeverGoBackAVersion(bool beta, string channel)
+    {
+        var options = UpdateService.OptionsFor(beta);
+
+        options.ExplicitChannel.Should().Be(channel, "build.yml publishes to a channel of that name");
+        options.AllowVersionDowngrade.Should().BeFalse();
+    }
+
     [Fact]
     public async Task CheckForUpdatesAsync_ReturnsFalse_WhenNotInstalled()
     {

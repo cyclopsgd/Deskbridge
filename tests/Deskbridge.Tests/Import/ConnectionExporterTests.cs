@@ -93,12 +93,19 @@ public class ConnectionExporterTests
 
         json.Should().Contain("Web Server 01");
         json.Should().Contain("DB Server 01");
-        json.Should().NotContain("CredentialMode");
-        json.Should().NotContain("Password");
-        // CredentialMode enum values should not appear
-        json.Should().NotContain("\"Own\"");
-        json.Should().NotContain("\"Inherit\"");
-        json.Should().NotContain("\"Prompt\"");
+        // A list of what may be in the file, so that a new field has to be thought about.
+        FieldNames(JsonDocument.Parse(json).RootElement).Should().BeSubsetOf(
+        [
+            "exportDate", "version", "connections", "type", "name", "children",
+            "hostname", "port", "username", "domain", "protocol", "notes", "tags",
+        ]);
+
+        static IEnumerable<string> FieldNames(JsonElement e) => e.ValueKind switch
+        {
+            JsonValueKind.Object => e.EnumerateObject().SelectMany(p => FieldNames(p.Value).Prepend(p.Name)),
+            JsonValueKind.Array => e.EnumerateArray().SelectMany(FieldNames),
+            _ => [],
+        };
     }
 
     // Test 3: ExportJson preserves folder hierarchy (nested JSON objects for groups)

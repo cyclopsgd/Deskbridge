@@ -1,0 +1,265 @@
+using System.Windows.Threading;
+using Deskbridge.Core.Events;
+using Deskbridge.Core.Exceptions;
+using Deskbridge.Core.Interfaces;
+using Deskbridge.Core.Models;
+using Deskbridge.Core.Pipeline;
+using Deskbridge.Core.Services;
+using Deskbridge.Tests.Fixtures;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Deskbridge.Tests.Coordinator;
+
+/// <summary>What happens to a session that drops, with the real event bus and the real retry loop.</summary>
+[Collection("RDP-STA")]
+public sealed class ReconnectTests
+{
+    private const int NetworkLost = 516;
+    private const int WrongPassword = 2055;
+    private const int SignedOutExtended = 12;
+
+    private sealed class Scene : IDisposable
+    {
+        private TaskCompletionSource _tick = new();
+        public EventBus Bus { get; } = new();
+        public IConnectionPipeline Pipeline { get; } = Substitute.For<IConnectionPipeline>();
+        public ConnectionCoordinator Coordinator { get; }
+        public List<ReconnectOverlayHandle> Overlays { get; } = [];
+        public List<string> Log { get; } = [];
+        public int Waiting { get; private set; }
+
+        public Scene()
+        {
+            Coordinator = new ConnectionCoordinator(
+                Bus, Pipeline, Substitute.For<IDisconnectPipeline>(), NullLogger<ConnectionCoordinator>.Instance,
+                Dispatcher.CurrentDispatcher, new RdpReconnectCoordinator(async (_, ct) =>
+                {
+                    Waiting++;
+                    await _tick.Task.WaitAsync(ct);
+                }));
+            Coordinator.ReconnectOverlayRequested += (_, r) =>
+            {
+                Overlays.Add(r.Handle);
+                r.Handle.SwitchToManual = () => Log.Add("ask");
+                r.Handle.Close = () => Log.Add("overlay closed");
+            };
+            Coordinator.SessionEnded += (_, _) => Log.Add("session ended");
+            Bus.Subscribe<ConnectionClosedEvent>(this, _ => Log.Add("tab closed"));
+        }
+
+        public IProtocolHost Open(ConnectionModel model)
+        {
+            var host = Substitute.For<IProtocolHost>();
+            host.ConnectionId.Returns(model.Id);
+            Bus.Publish(new HostCreatedEvent(model, host));
+            Bus.Publish(new ConnectionEstablishedEvent(model, host));
+            return host;
+        }
+
+        public void Answers(ConnectionModel model, params PipelineResult[] results) =>
+            Pipeline.ReconnectAsync(model, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(results[0], results[1..]);
+
+        public int Attempts(ConnectionModel model) =>
+            Pipeline.ReceivedCalls().Count(c => c.GetMethodInfo().Name == "ReconnectAsync" && c.GetArguments()[0] == model);
+
+        /// <summary>Lets the time until the next attempt pass.</summary>
+        public void Tick()
+        {
+            var tick = _tick;
+            _tick = new TaskCompletionSource();
+            tick.SetResult();
+            Settle();
+        }
+
+        public void Settle()
+        {
+            for (var i = 0; i < 5; i++) Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        }
+
+        public void Dispose() => Coordinator.Dispose();
+    }
+
+    private static ConnectionModel Server(string name = "s") => new() { Name = name, Hostname = name };
+
+    private static void Run(Action<Scene> test) => StaRunner.Run(() =>
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var scene = new Scene();
+        test(scene);
+    });
+
+    [Fact]
+    public void ALostNetwork_IsRetriedUntilItWorks_AndTheOverlayGoes() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        s.Answers(server, new PipelineResult(false, "no route"), new PipelineResult(true));
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        s.Attempts(server).Should().Be(0, "the first attempt waits a moment");
+        s.Tick();
+        s.Attempts(server).Should().Be(1);
+        s.Log.Should().BeEmpty();
+        s.Tick();
+
+        s.Attempts(server).Should().Be(2);
+        s.Overlays.Should().ContainSingle();
+        s.Log.Should().Equal("overlay closed");
+        s.Tick();
+        s.Attempts(server).Should().Be(2);
+    });
+
+    [Fact]
+    public void ClosingTheTab_StopsTheRetries() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        s.Answers(server, new PipelineResult(false));
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+
+        s.Coordinator.CancelReconnect(server.Id);
+        s.Tick();
+        s.Tick();
+
+        s.Attempts(server).Should().Be(0);
+        s.Waiting.Should().Be(1);
+    });
+
+    [Fact]
+    public void ClosingOneTab_LeavesTheOtherReconnecting() => Run(s =>
+    {
+        var (one, two) = (Server("one"), Server("two"));
+        var (hostOne, hostTwo) = (s.Open(one), s.Open(two));
+        s.Answers(one, new PipelineResult(false));
+        s.Answers(two, new PipelineResult(true));
+        s.Coordinator.OnDisconnectedAfterConnect(hostOne, NetworkLost);
+        s.Coordinator.OnDisconnectedAfterConnect(hostTwo, NetworkLost);
+        s.Settle();
+
+        s.Coordinator.CancelReconnect(one.Id);
+        s.Tick();
+
+        s.Attempts(one).Should().Be(0);
+        s.Attempts(two).Should().Be(1);
+    });
+
+    [Fact]
+    public void AWrongPassword_IsNeverRetriedAutomatically() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, WrongPassword);
+        s.Settle();
+        s.Tick();
+
+        s.Attempts(server).Should().Be(0, "every try counts towards locking the account");
+        s.Log.Should().Equal("ask");
+    });
+
+    [Fact]
+    public void ARetryThatIsRefused_StopsTheOthers() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        s.Pipeline.ReconnectAsync(server, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            s.Bus.Publish(new ConnectionFailedEvent(server, "Wrong password", new RdpConnectFailedException(WrongPassword, "refused"))
+            {
+                IsReconnectAttempt = true,
+            });
+            return new PipelineResult(false, "Wrong password");
+        });
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        s.Tick();
+        s.Tick();
+
+        s.Attempts(server).Should().Be(1);
+        s.Log.Should().Equal("ask");
+        s.Overlays[0].ManualReason.Should().Be("Wrong password");
+    });
+
+    [Fact]
+    public void ARetryThatNeedsAPassword_WaitsForThePerson() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        s.Answers(server, new PipelineResult(false, "Sign-in needed") { NeedsUser = true }, new PipelineResult(true));
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        s.Tick();
+        s.Tick();
+        s.Attempts(server).Should().Be(1);
+        s.Log.Should().Equal("ask");
+
+        s.Overlays[0].RaiseManualReconnect();
+        s.Settle();
+
+        s.Pipeline.Received(1).ReconnectAsync(server, true, Arg.Any<CancellationToken>());
+        s.Log.Should().Equal("ask", "overlay closed");
+    });
+
+    [Fact]
+    public void SigningOutInsideTheSession_ClosesTheTab() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+
+        host.LastExtendedDisconnectReason.Returns(SignedOutExtended);
+        s.Coordinator.OnDisconnectedAfterConnect(host, 0);
+        s.Settle();
+
+        s.Overlays.Should().BeEmpty();
+        s.Log.Should().Equal("tab closed");
+        host.Received(1).Dispose();
+    });
+
+    [Fact]
+    public void CancelOnTheOverlay_ClosesTheTab_AndTryingAgainLaterWorks() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+
+        s.Overlays[0].RaiseCancel();
+        s.Settle();
+        s.Log.Should().Equal("overlay closed", "session ended", "tab closed");
+
+        s.Bus.Publish(new ConnectionRequestedEvent(server));
+        s.Pipeline.Received(1).ConnectAsync(server);
+    });
+
+    [Fact]
+    public void AnOldSessionReportingLate_DoesNotDisturbTheNewOne() => Run(s =>
+    {
+        var server = Server();
+        var old = s.Open(server);
+        s.Coordinator.ReleaseHost(server.Id);
+        var current = s.Open(server);
+
+        s.Coordinator.OnDisconnectedAfterConnect(old, NetworkLost);
+        s.Bus.Publish(new ConnectionClosedEvent(server, DisconnectReason.UserInitiated, old));
+        s.Settle();
+
+        s.Overlays.Should().BeEmpty();
+        s.Coordinator.ActiveHost.Should().BeSameAs(current);
+    });
+
+    [Fact]
+    public void ADoubleClick_ConnectsOnce() => Run(s =>
+    {
+        var server = Server();
+        s.Pipeline.ConnectAsync(server).Returns(new TaskCompletionSource<PipelineResult>().Task);
+
+        s.Bus.Publish(new ConnectionRequestedEvent(server));
+        s.Bus.Publish(new ConnectionRequestedEvent(server));
+
+        s.Pipeline.Received(1).ConnectAsync(server);
+    });
+}

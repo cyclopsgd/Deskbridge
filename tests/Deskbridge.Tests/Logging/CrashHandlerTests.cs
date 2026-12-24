@@ -135,7 +135,7 @@ public sealed class CrashHandlerTests
     // Test 6 — OnUnobservedTask calls SetObserved + logs Error
     // ------------------------------------------------------------------
     [Fact]
-    public async Task OnUnobservedTask_LogsErrorAndSetsObserved()
+    public void OnUnobservedTask_LogsErrorAndSetsObserved()
     {
         var sink = new InMemorySink();
         var oldLogger = Log.Logger;
@@ -145,24 +145,13 @@ public sealed class CrashHandlerTests
             .CreateLogger();
         try
         {
-            // Build a real UnobservedTaskExceptionEventArgs by faulting a Task and
-            // letting it go unobserved long enough to trigger the framework path.
-            // The event-args ctor is public; we can construct it directly with an
-            // AggregateException and simulate the SetObserved contract.
             var inner = new InvalidOperationException("task boom");
             var ag = new AggregateException(inner);
             var args = new UnobservedTaskExceptionEventArgs(ag);
 
             CrashHandler.OnUnobservedTask(this, args);
 
-            // SetObserved is called inside the handler. The framework checks observation
-            // via args.m_observed (private). We can't read that directly in a portable way,
-            // so this test asserts the OBSERVABLE consequence: invoking the args' Exception
-            // property after the handler ran does NOT throw "AggregateException not observed".
-            // (Calling .Exception itself marks observed too, so the actual proof is that
-            // SetObserved was invoked — we trust the source. The Serilog assertion below
-            // is the substantive one.)
-            await Task.Yield();
+            args.Observed.Should().BeTrue("otherwise the runtime treats it as a crash");
             // Filter to this test's event (unique AggregateException instance) — stray events
             // from parallel tests logging through the shared global logger would break a count.
             var evt = sink.Events.Should().ContainSingle(e => ReferenceEquals(e.Exception, ag)).Subject;

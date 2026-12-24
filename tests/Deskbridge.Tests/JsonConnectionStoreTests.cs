@@ -109,15 +109,17 @@ public sealed class JsonConnectionStoreTests : IDisposable
     }
 
     [Fact]
-    public void AtomicWrite_UsesTmpFileThenRename()
+    public void Save_WhenTheNewFileCannotBeWritten_LeavesTheOldOneWhole()
     {
-        var conn = new ConnectionModel { Id = Guid.NewGuid(), Name = "Atomic" };
-        _store.Save(conn);
+        _store.Save(new ConnectionModel { Name = "First", Hostname = "first" });
+        var before = File.ReadAllBytes(_filePath);
+        Directory.CreateDirectory(_filePath + ".tmp");  // in the way of the file it writes first
 
-        // After save, the .tmp file should NOT exist (it was renamed)
-        File.Exists(_filePath + ".tmp").Should().BeFalse();
-        // But the actual file should exist
-        File.Exists(_filePath).Should().BeTrue();
+        var act = () => _store.Save(new ConnectionModel { Name = "Second", Hostname = "second" });
+
+        act.Should().Throw<Exception>();
+        File.ReadAllBytes(_filePath).Should().Equal(before);
+        _store.GetAll().Should().ContainSingle("what was not saved must not look saved");
     }
 
     [Fact]
