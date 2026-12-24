@@ -45,7 +45,7 @@ public sealed class WindowTests
     [Fact]
     public Task TheWindow_OpensWhereItWasClosed() => Ui.Run(async ui =>
     {
-        ui.Window.Width = 1234;
+        ui.Window.Width = 900; // narrower than any screen: Windows does not allow a wider window
         ui.Main.SidebarWidth = 333;
         ui.Window.WindowState = WindowState.Minimized;
         await ui.Settle();
@@ -54,7 +54,7 @@ public sealed class WindowTests
         await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
 
         var saved = ui.SettingsOnDisk().Window;
-        (saved.Width, saved.SidebarWidth, saved.IsMaximized).Should().Be((1234, 333, false));
+        (saved.Width, saved.SidebarWidth, saved.IsMaximized).Should().Be((900, 333, false));
     });
 
     [Fact]

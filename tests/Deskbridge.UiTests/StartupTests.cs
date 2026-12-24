@@ -36,7 +36,7 @@ public sealed class StartupTests
         return Ui.Run(
             o => o.Settings = s => before = s with
             {
-                Window = s.Window with { SidebarWidth = 345 },
+                Window = s.Window with { Width = 900, Height = 600, SidebarWidth = 345 },
                 Security = new SecuritySettingsRecord(25, LockOnMinimise: true, RequireMasterPassword: false, CountSessionActivity: true),
                 Appearance = new AppearanceRecord(TextScale.Large),
                 BulkOperations = new BulkOperationsRecord(ConfirmBeforeBulkOperations: false, GdiWarningThreshold: 20),
