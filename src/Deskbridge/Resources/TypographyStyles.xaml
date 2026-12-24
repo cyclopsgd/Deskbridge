@@ -45,6 +45,13 @@
         <Setter Property="Margin" Value="{StaticResource FormFieldLabelMargin}" />
     </Style>
 
+    <!-- Settings row: label on the left, switch on the right -->
+    <Style x:Key="SettingLabelStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStyle}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Margin" Value="0,0,8,0" />
+    </Style>
+
     <!-- 12px form field label (compact, used in quick properties grid) -->
     <Style x:Key="FieldLabelCompactStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="{DynamicResource DeskbridgeCaptionFontSize}" />

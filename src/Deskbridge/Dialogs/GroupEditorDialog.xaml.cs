@@ -26,21 +26,18 @@ public partial class GroupEditorDialog : ContentDialog
     {
         if (e.Key == Key.Enter &&
             Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase
-                or System.Windows.Controls.PasswordBox)
+                or System.Windows.Controls.PasswordBox
+                or Wpf.Ui.Controls.PasswordBox)
             e.Handled = true;
     }
 
+    /// <summary>Saves first and closes only if that worked. The reason shows below the fields.</summary>
     protected override void OnButtonClick(ContentDialogButton button)
     {
         if (button == ContentDialogButton.Primary)
         {
-            // Pass PasswordBox.Password to ViewModel for credential storage (T-03-09)
             _viewModel.SetPassword(GroupPasswordBox.Password);
-            if (!_viewModel.Validate())
-            {
-                // Prevent dialog from closing on validation failure
-                return;
-            }
+            if (!_viewModel.Save()) return;
         }
         base.OnButtonClick(button);
     }

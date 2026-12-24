@@ -192,7 +192,7 @@ public sealed class ConnectionTreeContextMenuParentContextTests
         var connectionStore = Substitute.For<IConnectionStore>();
         var connectionQuery = Substitute.For<IConnectionQuery>();
         var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<IContentDialogService>();
+        var contentDialogService = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
         var snackbarService = Substitute.For<ISnackbarService>();
         var serviceProvider = Substitute.For<IServiceProvider>();
         var bus = new EventBus();
@@ -201,7 +201,7 @@ public sealed class ConnectionTreeContextMenuParentContextTests
         var sut = new ConnectionTreeViewModel(
             connectionStore, connectionQuery, credentialService,
             contentDialogService, snackbarService, serviceProvider,
-            bus, tabHostManager, new AirspaceSwapper(), new FakeDebouncer(),
+            bus, tabHostManager, new FakeDebouncer(),
             Substitute.For<IWindowStateService>());
 
         sut.NewGroupCommand.Should().BeAssignableTo<IRelayCommand<Guid?>>(

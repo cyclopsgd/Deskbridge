@@ -1,3 +1,4 @@
+using System.Windows.Threading;
 using CommunityToolkit.Mvvm.Input;
 using Deskbridge.Core.Interfaces;
 
@@ -5,7 +6,7 @@ namespace Deskbridge.ViewModels;
 
 /// <summary>
 /// Phase 6 Plan 06-04 (SEC-01 / SEC-02) ViewModel for
-/// <see cref="Deskbridge.Dialogs.LockOverlayDialog"/>. Handles two modes:
+/// <see cref="Deskbridge.Views.LockScreenView"/>. Handles two modes:
 ///
 /// <list type="bullet">
 /// <item><b>First-run setup</b> (<see cref="IsFirstRun"/> true) — two password fields,
@@ -32,6 +33,9 @@ public partial class LockOverlayViewModel : ObservableObject
     /// <summary>Raised when the user's credentials are accepted. The dialog hides itself on this signal.</summary>
     public event EventHandler? UnlockSucceeded;
 
+    /// <summary>Raised on the first run when the person chose not to have a password.</summary>
+    public event EventHandler? PasswordDeclined;
+
     /// <summary>Raised after a failed unlock so the code-behind can re-focus the password field.</summary>
     public event EventHandler? RequestFocusPassword;
 
@@ -47,8 +51,24 @@ public partial class LockOverlayViewModel : ObservableObject
         {
             IsPinMode = masterPassword.GetAuthMode() == "pin";
             IsPasswordMode = !IsPinMode;
+
+            if (masterPassword.IsPasswordFileDamaged())
+            {
+                CanEnter = false;
+                ErrorMessage = "The saved password can't be read, so nothing can unlock Deskbridge. "
+                    + "To choose a new one, close the app and delete auth.json in %AppData%\\Deskbridge. "
+                    + "Your connections are kept.";
+            }
+            else
+            {
+                WaitIfNeeded();
+            }
         }
     }
+
+    /// <summary>False while guesses are being slowed down, or when no password could work.</summary>
+    [ObservableProperty]
+    public partial bool CanEnter { get; set; } = true;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(BodyCopy))]
@@ -79,6 +99,33 @@ public partial class LockOverlayViewModel : ObservableObject
     [ObservableProperty]
     public partial string? ErrorMessage { get; set; }
 
+    /// <summary>After several wrong guesses, switches the fields off and counts down.</summary>
+    private void WaitIfNeeded()
+    {
+        if (!ShowWait()) return;
+        CanEnter = false;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        timer.Tick += (_, _) =>
+        {
+            if (ShowWait()) return;
+            timer.Stop();
+            ErrorMessage = null;
+            CanEnter = true;
+        };
+        timer.Start();
+
+        bool ShowWait()
+        {
+            var left = _masterPassword.RemainingWait;
+            if (left <= TimeSpan.Zero) return false;
+            var text = left >= TimeSpan.FromMinutes(1)
+                ? $"{(int)left.TotalMinutes}:{left.Seconds:00} minutes"
+                : $"{Math.Ceiling(left.TotalSeconds)} seconds";
+            ErrorMessage = $"Too many wrong tries. Try again in {text}.";
+            return true;
+        }
+    }
+
     // -------------- copy (UI-SPEC §Lock Overlay Copywriting lines 398-420) --------------
 
     public string BodyCopy => IsFirstRun
@@ -98,6 +145,18 @@ public partial class LockOverlayViewModel : ObservableObject
         : (IsPinMode ? "PIN" : "Master password");
 
     // -------------- command --------------
+
+    /// <summary>
+    /// Only while choosing a password. Nobody should be stuck on this screen, and Settings can
+    /// turn the password on later.
+    /// </summary>
+    [RelayCommand]
+    private void ContinueWithoutPassword()
+    {
+        if (!IsFirstRun) return;
+        Password = ConfirmPassword = "";
+        PasswordDeclined?.Invoke(this, EventArgs.Empty);
+    }
 
     /// <summary>
     /// First-run path: validates length ≥8 + match, writes hash, raises UnlockSucceeded.
@@ -150,10 +209,12 @@ public partial class LockOverlayViewModel : ObservableObject
             return;
         }
 
+        if (!CanEnter) return;
         if (!_masterPassword.VerifyMasterPassword(Password))
         {
             ErrorMessage = IsPinMode ? "Incorrect PIN. Try again." : "Incorrect password. Try again.";
             Password = "";
+            WaitIfNeeded();
             RequestFocusPassword?.Invoke(this, EventArgs.Empty);
             return;
         }

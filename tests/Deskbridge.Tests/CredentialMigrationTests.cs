@@ -1,3 +1,4 @@
+using AdysTech.CredentialManager;
 using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Models;
 using Deskbridge.Core.Services;
@@ -30,26 +31,61 @@ public sealed class CredentialMigrationTests
         target.Should().Be("TERMSRV/server1.local");
     }
 
-    [Fact]
-    public void MigrateFromTermsrv_AcceptsIConnectionStore()
-    {
-        // Compile-time check: MigrateFromTermsrv exists with correct signature
-        var service = new WindowsCredentialService();
-        var store = Substitute.For<IConnectionStore>();
-        store.GetAll().Returns(Array.Empty<ConnectionModel>());
+    // These two use the real Windows Credential Manager, under names nothing else has.
 
-        // Should not throw on empty connection list
-        service.MigrateFromTermsrv(store);
+    private static readonly System.Net.NetworkCredential Login = new("bob", "old-secret", "CORP");
+
+    private static (ConnectionModel, IConnectionStore) Connection(CredentialMode mode)
+    {
+        var connection = new ConnectionModel
+        {
+            Name = "legacy", Hostname = $"deskbridge-test-{Guid.NewGuid():N}", CredentialMode = mode,
+        };
+        var store = Substitute.For<IConnectionStore>();
+        store.GetAll().Returns([connection]);
+        return (connection, store);
     }
 
     [Fact]
-    public void MigrateFromTermsrv_HandlesEmptyConnectionStore()
+    public void CopyLegacyLogins_CopiesTheLogin_AndLeavesTheOriginal()
     {
+        var (connection, store) = Connection(CredentialMode.Own);
         var service = new WindowsCredentialService();
-        var store = Substitute.For<IConnectionStore>();
-        store.GetAll().Returns(Array.Empty<ConnectionModel>());
+        var legacy = WindowsCredentialService.BuildLegacyTarget(connection.Hostname);
+        CredentialManager.SaveCredentials(legacy, Login, CredentialType.Generic);
+        try
+        {
+            service.CopyLegacyLogins(store).Should().Be(1);
+            service.GetForConnection(connection)!.Password.Should().Be("old-secret");
+            CredentialManager.GetCredentials(legacy, CredentialType.Generic).Should().NotBeNull(
+                "Windows' own Remote Desktop app uses the same entry");
 
-        var ex = Record.Exception(() => service.MigrateFromTermsrv(store));
-        ex.Should().BeNull();
+            service.CopyLegacyLogins(store).Should().Be(0, "the connection has its login now");
+        }
+        finally
+        {
+            CredentialManager.RemoveCredentials(legacy, CredentialType.Generic);
+            service.DeleteForConnection(connection);
+        }
+    }
+
+    [Theory]
+    [InlineData(CredentialMode.Inherit)]
+    [InlineData(CredentialMode.Prompt)]
+    public void CopyLegacyLogins_SkipsConnectionsWithoutALoginOfTheirOwn(CredentialMode mode)
+    {
+        var (connection, store) = Connection(mode);
+        var service = new WindowsCredentialService();
+        var legacy = WindowsCredentialService.BuildLegacyTarget(connection.Hostname);
+        CredentialManager.SaveCredentials(legacy, Login, CredentialType.Generic);
+        try
+        {
+            service.CopyLegacyLogins(store).Should().Be(0);
+            service.GetForConnection(connection).Should().BeNull();
+        }
+        finally
+        {
+            CredentialManager.RemoveCredentials(legacy, CredentialType.Generic);
+        }
     }
 }

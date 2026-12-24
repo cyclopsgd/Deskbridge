@@ -8,22 +8,18 @@ namespace Deskbridge.Tests.Pipeline;
 public sealed class UpdateRecentsStageTests
 {
     [Fact]
-    public async Task SetsLastUsedAt_ToNowUtc_AndCallsStoreSave()
+    public async Task RecordsWhenTheConnectionWasUsed_WithoutSavingTheRestOfIt()
     {
-        var connection = new ConnectionModel { Hostname = "h", LastUsedAt = null };
+        // The session's copy of the connection can be days old. Saving it would undo later edits.
+        var connection = new ConnectionModel { Hostname = "h" };
         var store = Substitute.For<IConnectionStore>();
-        var stage = new UpdateRecentsStage(store);
-        var ctx = new ConnectionContext { Connection = connection };
-
         var before = DateTime.UtcNow;
-        var result = await stage.ExecuteAsync(ctx);
-        var after = DateTime.UtcNow;
+
+        var result = await new UpdateRecentsStage(store).ExecuteAsync(new ConnectionContext { Connection = connection });
 
         result.Success.Should().BeTrue();
-        connection.LastUsedAt.Should().NotBeNull();
-        connection.LastUsedAt!.Value.Should().BeOnOrAfter(before.AddSeconds(-1));
-        connection.LastUsedAt.Value.Should().BeOnOrBefore(after.AddSeconds(1));
-        store.Received(1).Save(connection);
+        store.Received(1).RecordLastUsed(connection.Id, Arg.Is<DateTime>(t => t >= before && t <= DateTime.UtcNow));
+        store.DidNotReceiveWithAnyArgs().Save(default!);
     }
 
     [Fact]

@@ -1,0 +1,30 @@
+<ui:ContentDialog x:Class="Deskbridge.Dialogs.QuickConnectDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:local="clr-namespace:Deskbridge.Dialogs"
+    Title="Quick Connect"
+    DialogMaxWidth="480"
+    PrimaryButtonText="Connect"
+    CloseButtonText="Cancel"
+    PrimaryButtonAppearance="Primary"
+    IsPrimaryButtonEnabled="False"
+    DefaultButton="Primary">
+
+    <ui:ContentDialog.Resources>
+        <Style BasedOn="{StaticResource {x:Type ui:ContentDialog}}"
+               TargetType="{x:Type local:QuickConnectDialog}" />
+    </ui:ContentDialog.Resources>
+
+    <StackPanel Margin="{StaticResource DialogContentMargin}" Width="380">
+        <TextBlock Text="Computer" Style="{StaticResource FieldLabelStyle}" />
+        <ui:TextBox x:Name="TargetBox"
+            PlaceholderText="Hostname or IP address, port optional"
+            AutomationProperties.Name="Computer"
+            TextChanged="TargetBox_TextChanged" />
+        <TextBlock Text="You sign in next. The connection is not added to your list."
+            Style="{StaticResource HintStyle}"
+            TextWrapping="Wrap"
+            Margin="0,8,0,0" />
+    </StackPanel>
+</ui:ContentDialog>

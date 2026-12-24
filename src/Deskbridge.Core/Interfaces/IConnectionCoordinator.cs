@@ -29,6 +29,18 @@ public interface IConnectionCoordinator
     event EventHandler<IProtocolHost>? HostUnmounted;
 
     /// <summary>
+    /// Raised when a reconnect attempt failed and its host is about to be disposed. MainWindow
+    /// removes the view. Unlike <see cref="HostUnmounted"/> the tab stays open.
+    /// </summary>
+    event EventHandler<IProtocolHost>? HostDiscarded;
+
+    /// <summary>
+    /// Raised with the connection id when the person cancelled or closed the reconnect overlay.
+    /// There is no live host any more; the tab manager closes the tab.
+    /// </summary>
+    event EventHandler<Guid>? SessionEnded;
+
+    /// <summary>
     /// Raised when a post-connect disconnect triggers a reconnect episode (Plan 04-03).
     /// MainWindow creates a <c>ReconnectOverlayViewModel</c>, bridges it to the
     /// supplied <see cref="ReconnectOverlayHandle"/>, mounts the overlay, and
@@ -43,12 +55,16 @@ public interface IConnectionCoordinator
     event EventHandler<ReconnectUiRequest>? ReconnectOverlayRequested;
 
     /// <summary>
-    /// Cancel any in-flight auto-reconnect backoff loop for the given connection.
-    /// Must be called by <see cref="ITabHostManager"/>'s close paths BEFORE
-    /// <see cref="IDisconnectPipeline.DisconnectAsync"/> to prevent <c>RdpReconnectCoordinator</c>
-    /// from firing <c>ConnectAsync</c> against a host that is about to be disposed.
-    /// No-op if no reconnect loop is currently running. Q2 resolution —
-    /// see <c>05-RESEARCH.md §Open Questions</c>.
+    /// Stops the reconnect for this connection only and removes its overlay. Called by
+    /// <see cref="ITabHostManager"/>'s close paths BEFORE
+    /// <see cref="IDisconnectPipeline.DisconnectAsync"/>, so a retry cannot connect a host that is
+    /// about to be disposed. Does nothing when the connection is not reconnecting.
     /// </summary>
     void CancelReconnect(Guid connectionId);
+
+    /// <summary>
+    /// The tab is closing and the caller takes over disconnecting and disposing its host. The
+    /// connection can be opened again straight away, without waiting for the old session to end.
+    /// </summary>
+    void ReleaseHost(Guid connectionId);
 }

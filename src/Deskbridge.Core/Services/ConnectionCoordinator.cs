@@ -1,5 +1,6 @@
 using System.Windows.Threading;
 using Deskbridge.Core.Events;
+using Deskbridge.Core.Exceptions;
 using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Models;
 using Deskbridge.Core.Pipeline;
@@ -8,59 +9,83 @@ using Microsoft.Extensions.Logging;
 namespace Deskbridge.Core.Services;
 
 /// <summary>
-/// Singleton event-bus bridge: subscribes to <see cref="ConnectionRequestedEvent"/>,
-/// marshals to the STA dispatcher (D-11), and runs <see cref="IConnectionPipeline"/>.
-/// Tracks the single active host per the Phase 4 single-host policy (Open Question #2) —
-/// a second <see cref="ConnectionRequestedEvent"/> disconnects the current host before
-/// connecting the new one. Phase 5 replaces this with tab-keyed multi-host storage.
+/// Owns the life of every session between "the person asked for a connection" and "the tab is
+/// gone": runs <see cref="IConnectionPipeline"/> on the STA dispatcher (D-11), hands new hosts to
+/// the window, and restores sessions that drop.
 ///
-/// <para>Dispatcher is injectable (Open Question #3) so xUnit tests can inject their
-/// STA-runner's dispatcher rather than relying on <see cref="Dispatcher.CurrentDispatcher"/>.</para>
+/// <para>Three rules keep several sessions apart:</para>
+/// <list type="bullet">
+/// <item>Reconnecting is per connection. Each dropped session has its own
+/// <see cref="ReconnectSession"/> with its own cancellation, so one tab's drop or close never
+/// touches another tab's retry.</item>
+/// <item>Hosts are compared by reference. Closing can take seconds, and by the time an old host
+/// reports that it ended, the same connection may already be open again.</item>
+/// <item>A tab only closes when the person closes it, the remote session is signed out, or its
+/// very first connect fails. A failed retry keeps the tab and its overlay.</item>
+/// </list>
+///
+/// <para>Dispatcher is injectable so xUnit tests can pass their STA runner's dispatcher rather
+/// than relying on <see cref="Dispatcher.CurrentDispatcher"/>.</para>
 /// </summary>
 public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
 {
+    /// <summary>How long app exit waits, in total, for sessions that are still open.</summary>
+    internal static readonly TimeSpan ShutdownGrace = TimeSpan.FromSeconds(3);
+
     private readonly IEventBus _bus;
     private readonly IConnectionPipeline _connect;
-    private readonly IDisconnectPipeline _disconnect;
     private readonly Dispatcher _dispatcher;
     private readonly ILogger<ConnectionCoordinator> _logger;
     private readonly RdpReconnectCoordinator _reconnectCoordinator;
-    // Phase 5 (D-01/D-05): single-slot `_active` tuple replaced by a dict keyed by
-    // ConnectionId so the coordinator's post-connect cleanup paths (OnConnectionFailed,
-    // OnConnectionClosed, OnDisconnectedAfterConnect) can find the right host without
-    // a global "current" field. ITabHostManager remains the source of truth for
-    // "which tabs are open"; this dict is the coordinator's internal bookkeeping for
-    // its own lifecycle cleanup. ActiveHost shim reads the most-recent-mounted entry.
+    private readonly IConnectionStore? _store;
+
+    // The current host per connection. ITabHostManager remains the source of truth for "which
+    // tabs are open"; this is the coordinator's own bookkeeping for clean-up.
     private readonly Dictionary<Guid, (IProtocolHost Host, ConnectionModel Model)> _coordinatorHosts = new();
 
-    // Hotfix (2026-04-14): rapid-double-click dedupe set. ConnectionTreeViewModel.Connect's
-    // publisher-side TryGetExistingTab check (D-02) is racy on the INITIAL connect — the
-    // first click hasn't yet populated TabHostManager._hosts when the second click arrives,
-    // so both pass the "not already open" gate and two pipelines run in parallel. Each
-    // creates its own AxHost, each fires HostCreatedEvent, and MainWindow.OnHostMounted
-    // parents BOTH WFHs into HostContainer with the same Tag=ConnectionId, producing
-    // airspace chaos that manifests as a black viewport on first connect. This in-flight
-    // set lives in the coordinator because it owns the pipeline lifecycle and is the
-    // earliest point where duplicate requests can be seen and rejected.
-    private readonly HashSet<Guid> _pendingConnects = new();
+    // First connects still running, by connection. Rejects the second half of a double click,
+    // which arrives before the first has produced a tab. The value identifies the attempt, so an
+    // attempt that was abandoned (tab closed) cannot clear the marker of the one that replaced it.
+    private readonly Dictionary<Guid, object> _pendingConnects = new();
+
+    private readonly Dictionary<Guid, ReconnectSession> _reconnects = new();
+
     private Guid? _activeId;
-    private CancellationTokenSource? _reconnectCts;
     private bool _disposed;
 
+    /// <summary>One dropped session being restored, from the drop until it is back or the tab closes.</summary>
+    private sealed class ReconnectSession(ConnectionModel model)
+    {
+        public ConnectionModel Model { get; set; } = model;
+        public CancellationTokenSource Cancellation { get; } = new();
+
+        /// <summary>The overlay on screen, or null while the session itself is showing.</summary>
+        public ReconnectOverlayHandle? Overlay { get; set; }
+
+        /// <summary>Set when another automatic attempt could only fail the same way.</summary>
+        public bool StopRetrying { get; set; }
+
+        public string? LastFailure { get; set; }
+    }
+
+    // The disconnect pipeline is part of the constructor's contract but belongs to the tab
+    // manager, which owns user-initiated closing.
     public ConnectionCoordinator(
         IEventBus bus,
         IConnectionPipeline connect,
         IDisconnectPipeline disconnect,
         ILogger<ConnectionCoordinator> logger,
         Dispatcher? dispatcher = null,
-        RdpReconnectCoordinator? reconnectCoordinator = null)
+        RdpReconnectCoordinator? reconnectCoordinator = null,
+        IConnectionStore? store = null)
     {
+        ArgumentNullException.ThrowIfNull(disconnect);
         _bus = bus;
         _connect = connect;
-        _disconnect = disconnect;
         _logger = logger;
         _dispatcher = dispatcher ?? Dispatcher.CurrentDispatcher;
         _reconnectCoordinator = reconnectCoordinator ?? new RdpReconnectCoordinator();
+        _store = store;
 
         _bus.Subscribe<ConnectionRequestedEvent>(this, OnConnectionRequested);
         _bus.Subscribe<HostCreatedEvent>(this, OnHostCreated);
@@ -70,33 +95,20 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         _bus.Subscribe<CredentialRequestedEvent>(this, OnCredentialRequested);
     }
 
-    // Phase 5 (D-01): shim over the dict-keyed storage. Returns the most-recently-mounted
-    // host (matches Phase 4 single-slot semantics for existing callers). ITabHostManager
-    // is the canonical source of truth for multi-host queries; new code should prefer
-    // that interface.
+    // Phase 5 (D-01): returns the most recently mounted host. ITabHostManager is the canonical
+    // source of truth for multi-host queries; new code should prefer that interface.
     public IProtocolHost? ActiveHost =>
         _activeId is { } id && _coordinatorHosts.TryGetValue(id, out var entry) ? entry.Host : null;
 
     public event EventHandler<IProtocolHost>? HostMounted;
     public event EventHandler<IProtocolHost>? HostUnmounted;
+    public event EventHandler<IProtocolHost>? HostDiscarded;
     public event EventHandler<ReconnectUiRequest>? ReconnectOverlayRequested;
+    public event EventHandler<Guid>? SessionEnded;
 
-    /// <summary>
-    /// Q2 resolution (Phase 5): cancel any in-flight auto-reconnect backoff loop for
-    /// <paramref name="connectionId"/>. Invoked by <c>TabHostManager</c>'s close paths
-    /// BEFORE <see cref="IDisconnectPipeline.DisconnectAsync"/> so <c>RdpReconnectCoordinator.RunAsync</c>
-    /// cannot fire <c>ConnectAsync</c> against a host that is about to be disposed.
-    ///
-    /// <para>The current single-CTS design (inherited from Phase 4 single-host) only ever
-    /// tracks ONE active reconnect loop at a time — <see cref="_reconnectCts"/> is assigned
-    /// in <see cref="OnDisconnectedAfterConnect"/> for the dropped connection and nulled in
-    /// <see cref="RunAutoReconnectAsync"/>'s <c>finally</c>. Calling Cancel here is therefore
-    /// safe regardless of whether the currently running backoff loop is for this connection
-    /// id or a different one; if it's for a different one, the cancellation still unblocks
-    /// that loop but that's acceptable because the caller (TabHostManager.CloseAllAsync /
-    /// CloseOthersAsync) is closing that connection too. Per-connection CTS is deferred
-    /// until multiple concurrent backoff loops are actually possible — not in Phase 5 scope.</para>
-    /// </summary>
+    // ------------------------------------------------------------------ closing from the tab side
+
+    /// <inheritdoc />
     public void CancelReconnect(Guid connectionId)
     {
         if (_disposed) return;
@@ -105,12 +117,32 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
             _dispatcher.Invoke(() => CancelReconnect(connectionId));
             return;
         }
-        try { _reconnectCts?.Cancel(); }
-        catch (ObjectDisposedException) { /* already disposed, nothing to cancel */ }
-        _logger.LogInformation(
-            "CancelReconnect invoked for connection id {ConnectionId}",
-            connectionId);
+
+        if (!_reconnects.Remove(connectionId, out var session)) return;
+
+        _logger.LogInformation("Reconnect cancelled for connection id {ConnectionId}", connectionId);
+        CancelSafely(session);
+        CloseOverlay(session);
     }
+
+    /// <inheritdoc />
+    public void ReleaseHost(Guid connectionId)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.Invoke(() => ReleaseHost(connectionId));
+            return;
+        }
+
+        _pendingConnects.Remove(connectionId);
+        if (_coordinatorHosts.TryGetValue(connectionId, out var entry))
+        {
+            Forget(connectionId, entry.Host);
+        }
+    }
+
+    // ------------------------------------------------------------------ first connect
 
     private void OnConnectionRequested(ConnectionRequestedEvent evt)
     {
@@ -123,35 +155,26 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
             return;
         }
 
-        // D-02 (Phase 5): switch-to-existing is handled publisher-side in
-        // ConnectionTreeViewModel.Connect, but that check is RACY on the initial
-        // connect — the first click hasn't populated TabHostManager._hosts when a
-        // rapid second click arrives, so both pass and two pipelines race. Hotfix
-        // (2026-04-14): dedupe here against an in-flight set + the mounted dict.
-        if (_pendingConnects.Contains(evt.Connection.Id) ||
-            _coordinatorHosts.ContainsKey(evt.Connection.Id))
+        // Switch-to-existing is handled by the publishers (D-02), but that check is racy on the
+        // first connect: a rapid second click arrives before the first one has a tab.
+        var id = evt.Connection.Id;
+        if (_pendingConnects.ContainsKey(id) || _coordinatorHosts.ContainsKey(id) || _reconnects.ContainsKey(id))
         {
             _logger.LogInformation(
-                "Ignoring duplicate connect request for {Hostname} — pipeline already in-flight or mounted",
+                "Ignoring duplicate connect request for {Hostname} — already open or on its way",
                 evt.Connection.Hostname);
             return;
         }
 
-        // D-01/D-05 (Phase 5): single-host replacement branch (Phase 4 lines 90-104)
-        // was deleted. Multi-host coexistence is owned by TabHostManager + the
-        // persistent HostContainer (Plan 02); the coordinator no longer disconnects
-        // the previous host on a new ConnectionRequestedEvent.
-        _pendingConnects.Add(evt.Connection.Id);
+        var attempt = new object();
+        _pendingConnects[id] = attempt;
         _logger.LogInformation("Connecting to {Hostname}", evt.Connection.Hostname);
-        _ = RunConnectSafely(evt.Connection);
+        _ = RunConnectSafely(evt.Connection, attempt);
     }
 
-    // Fire-and-forget wrappers. The pipelines throw on failure (no internal try/catch), and
-    // if the outer _ = _connect.ConnectAsync(...) pattern is used directly the exception is
-    // unobserved — no log, no ConnectionFailedEvent, diagnostic trail goes silent. These
-    // helpers guarantee every pipeline throw is logged (type + HResult only, per T-04-EXC)
-    // and surfaced on the bus so UI and tests can observe failures.
-    private async Task RunConnectSafely(ConnectionModel model)
+    // The pipeline is fire-and-forget from the event handler, so every throw has to be observed
+    // here: logged (type + HResult only, per T-04-EXC) and surfaced on the bus.
+    private async Task RunConnectSafely(ConnectionModel model, object attempt)
     {
         try
         {
@@ -159,147 +182,79 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         }
         catch (Exception ex)
         {
-            // WR-05: drop ex.Message unconditionally. The prior allow-list omitted
-            // InvalidOperationException (AxHost.InvalidActiveXStateException derives
-            // from it), SocketException, HttpRequestException, etc — any of which
-            // could carry RDP state detail or network target metadata. T-04-EXC and
-            // RDP-ACTIVEX-PITFALLS §3 mandate type + HResult only for COM-family
-            // errors, and ConnectStage's catch filters already follow that pattern;
-            // match it here rather than trying to classify per exception type.
+            // WR-05: never ex.Message. COM-family and socket exceptions can carry session state
+            // or network detail.
             _logger.LogError(
                 "Connection pipeline threw for {Hostname}: {ExceptionType} HResult={HResult:X8}",
                 model.Hostname, ex.GetType().Name, ex.HResult);
-            _bus.Publish(new ConnectionFailedEvent(
-                model,
-                $"{ex.GetType().Name} (HResult 0x{ex.HResult:X8})",
-                ex));
+
+            // Only while this attempt is still the current one: after a close-and-reopen the
+            // failure belongs to a tab that no longer exists.
+            if (_pendingConnects.TryGetValue(model.Id, out var current) && ReferenceEquals(current, attempt))
+            {
+                _bus.Publish(new ConnectionFailedEvent(
+                    model,
+                    $"{ex.GetType().Name} (HResult 0x{ex.HResult:X8})",
+                    ex));
+            }
         }
         finally
         {
-            // Hotfix (2026-04-14): drain the in-flight dedupe set so subsequent
-            // open requests for the same connection (e.g. user closes and re-opens)
-            // aren't blocked. Must marshal to STA because the pipeline's awaits
-            // can resume on any dispatcher captured context.
-            if (_dispatcher.CheckAccess())
+            RunOnDispatcher(() =>
             {
-                _pendingConnects.Remove(model.Id);
-            }
-            else
-            {
-                _dispatcher.Invoke(() => _pendingConnects.Remove(model.Id));
-            }
-        }
-    }
-
-    private async Task RunDisconnectSafely(DisconnectContext ctx)
-    {
-        try
-        {
-            await _disconnect.DisconnectAsync(ctx);
-        }
-        catch (Exception ex)
-        {
-            // WR-05: drop ex.Message unconditionally (see RunConnectSafely above).
-            _logger.LogError(
-                "Disconnect pipeline threw for {Hostname}: {ExceptionType} HResult={HResult:X8}",
-                ctx.Connection.Hostname, ex.GetType().Name, ex.HResult);
+                if (_pendingConnects.TryGetValue(model.Id, out var current) && ReferenceEquals(current, attempt))
+                    _pendingConnects.Remove(model.Id);
+            });
         }
     }
 
     /// <summary>
     /// Fires between <c>CreateHostStage</c> (Order=200) and <c>ConnectStage</c> (Order=300).
-    /// We do TWO things here, both critical to the siting-order state machine
-    /// (RDP-ACTIVEX-PITFALLS §1):
-    /// <list type="number">
-    ///   <item>Record the single active host NOW (not at ConnectionEstablished), so a
-    ///         concurrent request replaces the in-flight host instead of leaking it —
-    ///         and so disposal during Connect failure has the right handle to release.</item>
-    ///   <item>Raise <see cref="HostMounted"/>. MainWindow's handler parents the
-    ///         <c>WindowsFormsHost</c> into <c>ViewportGrid</c> and forces a layout pass;
-    ///         by the time this event handler returns, AxHost's HWND is realized and
-    ///         <c>ConnectStage</c> can safely call <c>ConnectAsync</c>.</item>
-    /// </list>
-    /// Delivery is synchronous: <c>EventBus.Publish</c> → <c>WeakReferenceMessenger.Send</c>
-    /// is inline, and since <c>CreateHostStage.ExecuteAsync</c> runs on the STA dispatcher
-    /// thread (pipeline → coordinator → Connect are all STA-affined per D-11), the
-    /// dispatcher marshal below is a no-op. It's kept as a defensive wrapper in case the
-    /// event source ever changes.
+    /// Records the host, then raises <see cref="HostMounted"/> so MainWindow can parent the
+    /// <c>WindowsFormsHost</c> and force a layout pass; the AxHost's HWND must exist before
+    /// <c>ConnectStage</c> calls Connect (RDP-ACTIVEX-PITFALLS §1).
     /// </summary>
     private void OnHostCreated(HostCreatedEvent evt)
     {
         if (_disposed) return;
         if (!_dispatcher.CheckAccess())
         {
-            // Use Invoke (not InvokeAsync) so siting completes BEFORE we return to the
-            // pipeline. ConnectStage must see a sited host. CheckAccess()==true on STA
-            // so this branch is rarely hit.
+            // Invoke, not InvokeAsync: siting must complete BEFORE we return to the pipeline.
             _dispatcher.Invoke(() => OnHostCreated(evt));
             return;
         }
 
-        // Hotfix (2026-04-14): defensive guard against duplicate host mounts.
-        // OnConnectionRequested dedupes bus-driven connect requests, but pipelines
-        // can also be kicked off directly by RunAutoReconnectAsync and
-        // WireManualHandlers (manual reconnect). If either fires for a connection
-        // whose host is still mounted, we'd get TWO WFHs parented in HostContainer
-        // with the same Tag=ConnectionId — airspace chaos, first-connect black
-        // viewport. Reject the duplicate by disposing the new host and not
-        // raising HostMounted. The pipeline's downstream ConnectStage will call
-        // .ConnectAsync on the disposed host and throw; RunConnectSafely catches
-        // it and logs. The original mounted session continues uninterrupted.
-        if (_coordinatorHosts.ContainsKey(evt.Connection.Id))
+        var id = evt.Connection.Id;
+        if (_coordinatorHosts.ContainsKey(id))
         {
+            // Two hosts for one connection would stack two live RDP surfaces in the viewport.
+            // Tell the pipeline and the tab manager so neither adopts the one being thrown away.
             _logger.LogWarning(
-                "OnHostCreated: host already mounted for {ConnectionId} ({Hostname}) — disposing duplicate to preserve single-mount invariant",
-                evt.Connection.Id, evt.Connection.Hostname);
-            try { evt.Host.Dispose(); }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    "Duplicate-host dispose threw: {ExceptionType} HResult={HResult:X8}",
-                    ex.GetType().Name, ex.HResult);
-            }
+                "Host already mounted for {ConnectionId} ({Hostname}) — disposing the duplicate",
+                id, evt.Connection.Hostname);
+            evt.Rejected = true;
+            DisposeNow(evt.Host);
             return;
         }
 
-        _coordinatorHosts[evt.Connection.Id] = (evt.Host, evt.Connection);
-        _activeId = evt.Connection.Id;
+        _coordinatorHosts[id] = (evt.Host, evt.Connection);
+        _activeId = id;
 
-        // Plan 04-03: subscribe to the post-connect disconnect stream so we can drive
-        // the reconnect loop. IProtocolHost exposes the event abstractly (D-10);
-        // RdpHostControl raises it from its OnDisconnectedAfterConnectHandler after
-        // OnLoginComplete swaps the OnDisconnected handler.
         evt.Host.DisconnectedAfterConnect += OnDisconnectedAfterConnect;
+        evt.Host.ServerResponded += OnServerResponded;
 
         HostMounted?.Invoke(this, evt.Host);
     }
 
-    /// <summary>
-    /// Post-connect observability only. Host tracking and <see cref="HostMounted"/> now
-    /// fire earlier, in <see cref="OnHostCreated"/>, so <c>ConnectStage</c> finds a sited
-    /// host. This handler stays subscribed so tests and telemetry can observe the
-    /// established event reliably.
-    /// </summary>
     private void OnConnectionEstablished(ConnectionEstablishedEvent evt)
     {
         if (_disposed) return;
-        if (!_dispatcher.CheckAccess())
-        {
-            _dispatcher.InvokeAsync(() => OnConnectionEstablished(evt));
-            return;
-        }
-
-        _logger.LogInformation(
-            "Connection established for {Hostname}", evt.Connection.Hostname);
+        _logger.LogInformation("Connection established for {Hostname}", evt.Connection.Hostname);
     }
 
     /// <summary>
-    /// Surfaces pipeline failures to the log and cleans up the active host. Before this
-    /// handler existed, <c>ConnectionFailedEvent</c> was published by the pipeline but no
-    /// subscriber logged it, producing the "silent hang" symptom where the UI showed a
-    /// spinner but no diagnostic trail existed. Single-host policy (Open Question #2):
-    /// if the failure is for our active host, dispose + raise <see cref="HostUnmounted"/>
-    /// so MainWindow unparents the WFH.
+    /// Cleans up after a failed attempt. For a first connect the tab goes away; for a reconnect
+    /// attempt only the failed host does, and the retry loop decides what happens next.
     /// </summary>
     private void OnConnectionFailed(ConnectionFailedEvent evt)
     {
@@ -316,34 +271,354 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
             "Connection to {Hostname} failed: {Reason}",
             evt.Connection.Hostname, evt.Reason);
 
-        if (_coordinatorHosts.TryGetValue(evt.Connection.Id, out var entry))
-        {
-            var host = entry.Host;
-            _coordinatorHosts.Remove(evt.Connection.Id);
-            if (_activeId == evt.Connection.Id) _activeId = null;
+        var id = evt.Connection.Id;
 
-            // Defense-in-depth: unsubscribe the reconnect handler BEFORE dispose so a
-            // late-firing OnDisconnected (mid-teardown COM event) cannot re-enter the
-            // reconnect path with a partially-disposed host.
-            try { host.DisconnectedAfterConnect -= OnDisconnectedAfterConnect; }
-            catch { /* disposed host may throw */ }
-            // Unmount FIRST (MainWindow removes from visual tree while Host getter is still valid),
-            // THEN dispose (frees COM resources + nulls _host). Reverse order throws
-            // ObjectDisposedException in MainWindow.OnHostUnmounted's rdp.Host access.
-            HostUnmounted?.Invoke(this, host);
-            // [CITED: audit C1] ConnectStage timeout can leave the host mid-handshake
-            // with Connected != 0 — a direct Dispose without disconnect is the forbidden
-            // sequence from RDP-ACTIVEX-PITFALLS §3. Disconnect first (host-internal 30s
-            // bound), then dispose; fire-and-forget keeps this handler non-blocking.
-            _ = DisposeHostSafelyAsync(host);
+        if (evt.IsReconnectAttempt)
+        {
+            if (_reconnects.TryGetValue(id, out var session))
+            {
+                session.LastFailure = evt.Reason;
+                // Wrong password, locked account, licensing: retrying repeats the same failure,
+                // and for a wrong password it can lock the account.
+                if (evt.Exception is RdpConnectFailedException failed &&
+                    !DisconnectReasonClassifier.ShouldAutoRetry(DisconnectReasonClassifier.Classify(failed.DiscReason)))
+                {
+                    session.StopRetrying = true;
+                }
+            }
+            DiscardHost(id, evt.Host);
+            return;
         }
+
+        if (!_coordinatorHosts.TryGetValue(id, out var entry)) return;
+        if (evt.Host is not null && !ReferenceEquals(evt.Host, entry.Host)) return;
+
+        // Unsubscribe BEFORE dispose so a late OnDisconnected cannot start a reconnect with a
+        // half-disposed host.
+        Forget(id, entry.Host);
+        // Unmount FIRST (MainWindow reads the host's view), THEN dispose.
+        HostUnmounted?.Invoke(this, entry.Host);
+        _ = DisposeHostSafelyAsync(entry.Host);
+    }
+
+    /// <summary>
+    /// A stored credential is missing for an Own-mode connection. Surface it as a failure so the
+    /// person sees why nothing opened.
+    /// </summary>
+    private void OnCredentialRequested(CredentialRequestedEvent evt)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.InvokeAsync(() => OnCredentialRequested(evt));
+            return;
+        }
+
+        _logger.LogWarning("No stored credential found for {Hostname}", evt.Connection.Hostname);
+        _bus.Publish(new ConnectionFailedEvent(
+            evt.Connection,
+            "No saved password. Edit the connection to add one, or set its login to Prompt",
+            null));
+    }
+
+    private void OnConnectionClosed(ConnectionClosedEvent evt)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.InvokeAsync(() => OnConnectionClosed(evt));
+            return;
+        }
+
+        if (!_coordinatorHosts.TryGetValue(evt.Connection.Id, out var entry)) return;
+        // A slow close reporting in after the connection was opened again must not take the new
+        // session down with it.
+        if (evt.Host is not null && !ReferenceEquals(evt.Host, entry.Host)) return;
+
+        Forget(evt.Connection.Id, entry.Host);
+        HostUnmounted?.Invoke(this, entry.Host);
+    }
+
+    // ------------------------------------------------------------------ dropped sessions
+
+    /// <summary>
+    /// An established session ended without the person closing it. Signed out from inside: close
+    /// the tab. Ended on purpose by the server: ask. Anything else: retry with backoff.
+    /// </summary>
+    internal void OnDisconnectedAfterConnect(object? sender, int discReason)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.InvokeAsync(() => OnDisconnectedAfterConnect(sender, discReason));
+            return;
+        }
+
+        if (sender is not IProtocolHost host) return;
+        if (!_coordinatorHosts.TryGetValue(host.ConnectionId, out var entry) ||
+            !ReferenceEquals(entry.Host, host)) return;
+
+        var id = host.ConnectionId;
+        var model = entry.Model;
+        var extended = host.LastExtendedDisconnectReason;
+        var category = DisconnectReasonClassifier.Classify(discReason, extended);
+        _logger.LogInformation(
+            "Post-connect disconnect for {Hostname}: discReason={DiscReason} extended={Extended} category={Category}",
+            model.Hostname, discReason, extended, category);
+
+        Forget(id, host);
+
+        // RELY-02: logoff from within the session -> close the tab, no overlay.
+        if (category == DisconnectCategory.Logoff)
+        {
+            HostUnmounted?.Invoke(this, host);
+            DisposeAfterEventFrame(host);
+            _bus.Publish(new ConnectionClosedEvent(model, DisconnectReason.RemoteDisconnect, host));
+            return;
+        }
+
+        // Deliberately no HostUnmounted: that closes the tab. MainWindow's overlay handler removes
+        // the dead view itself, synchronously, before the deferred dispose below can run.
+        DisposeAfterEventFrame(host);
+
+        if (_reconnects.Remove(id, out var previous))
+        {
+            // The session came back and dropped again before its old loop had wound down.
+            CancelSafely(previous);
+            CloseOverlay(previous);
+        }
+
+        var session = new ReconnectSession(model);
+        _reconnects[id] = session;
+        ShowOverlay(session);
+
+        // Two sessions with the same user on one server throw each other out, and automatic
+        // retries on both sides never stop.
+        var competing = category == DisconnectCategory.ServerInitiated &&
+            _coordinatorHosts.Values.Any(e =>
+                string.Equals(e.Model.Hostname, model.Hostname, StringComparison.OrdinalIgnoreCase));
+
+        if (competing)
+        {
+            _logger.LogWarning(
+                "Not reconnecting {Hostname} automatically — another tab is connected to the same server",
+                model.Hostname);
+            AskUser(session, "Another tab is connected to the same server.");
+        }
+        else if (!DisconnectReasonClassifier.ShouldAutoRetry(category))
+        {
+            AskUser(session, DisconnectReasonClassifier.ExplainToUser(category));
+        }
+        else
+        {
+            _ = RunAutoReconnectAsync(session);
+        }
+    }
+
+    private async Task RunAutoReconnectAsync(ReconnectSession session)
+    {
+        using var loop = CancellationTokenSource.CreateLinkedTokenSource(session.Cancellation.Token);
+        var model = session.Model;
+        try
+        {
+            var restored = await _reconnectCoordinator.RunAsync(
+                model,
+                reconnect: async _ =>
+                {
+                    var ok = await RunAttemptAsync(session, userRequested: false);
+                    if (!ok && session.StopRetrying) loop.Cancel();
+                    return ok;
+                },
+                notifyAttempt: (attempt, delay) =>
+                {
+                    if (!IsCurrent(session)) return Task.CompletedTask;
+                    ShowOverlay(session);
+                    session.Overlay?.UpdateAttempt?.Invoke(attempt, delay);
+                    _bus.Publish(new ReconnectingEvent(session.Model, attempt, delay));
+                    return Task.CompletedTask;
+                },
+                loop.Token);
+
+            Settle(session, restored);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                "Reconnect loop for {Hostname} threw: {ExceptionType} HResult={HResult:X8}",
+                model.Hostname, ex.GetType().Name, ex.HResult);
+            Settle(session, restored: false);
+        }
+    }
+
+    private async Task RunManualReconnectAsync(ReconnectSession session)
+    {
+        session.Overlay?.SwitchToConnecting?.Invoke();
+        PublishState(session, TabState.Reconnecting);
+        Settle(session, await RunAttemptAsync(session, userRequested: true));
+    }
+
+    /// <summary>One attempt. Never throws. On failure nothing of the attempt is left behind.</summary>
+    private async Task<bool> RunAttemptAsync(ReconnectSession session, bool userRequested)
+    {
+        session.StopRetrying = false;
+        session.LastFailure = null;
+
+        // Read the connection again: it may have been edited since the session was opened.
+        session.Model = _store?.GetById(session.Model.Id) ?? session.Model;
+
+        try
+        {
+            var result = await _connect.ReconnectAsync(
+                session.Model, userRequested, session.Cancellation.Token);
+            if (result.Success) return true;
+            session.LastFailure ??= result.FailureReason;
+            if (result.NeedsUser) session.StopRetrying = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                "Reconnect attempt for {Hostname} threw: {ExceptionType} HResult={HResult:X8}",
+                session.Model.Hostname, ex.GetType().Name, ex.HResult);
+            session.LastFailure ??= $"{ex.GetType().Name} (HResult 0x{ex.HResult:X8})";
+        }
+
+        // Normally the failure event has already done this. It has not when the attempt was
+        // cancelled or stopped in a stage that does not report failures.
+        if (IsCurrent(session)) DiscardHost(session.Model.Id, host: null);
+        return false;
+    }
+
+    private void Settle(ReconnectSession session, bool restored)
+    {
+        // The tab was closed (or dropped again) while the attempt was running.
+        if (_disposed || !IsCurrent(session)) return;
+
+        if (restored)
+        {
+            _reconnects.Remove(session.Model.Id);
+            CloseOverlay(session);
+            session.Cancellation.Dispose();
+        }
+        else
+        {
+            AskUser(session, session.LastFailure);
+        }
+    }
+
+    /// <summary>Stops retrying and leaves the decision to the person: Reconnect or Close.</summary>
+    private void AskUser(ReconnectSession session, string? reason)
+    {
+        ShowOverlay(session);
+        if (session.Overlay is { } overlay)
+        {
+            overlay.ManualReason = reason;
+            overlay.SwitchToManual?.Invoke();
+        }
+        PublishState(session, TabState.Error);
+    }
+
+    /// <summary>The person gave up on this session from the overlay. Closes its tab.</summary>
+    private void EndSession(ReconnectSession session)
+    {
+        if (!IsCurrent(session)) return;
+        var id = session.Model.Id;
+        _reconnects.Remove(id);
+        CancelSafely(session);
+        CloseOverlay(session);
+        DiscardHost(id, host: null);
+        SessionEnded?.Invoke(this, id);
+        _bus.Publish(new ConnectionClosedEvent(session.Model, DisconnectReason.UserInitiated));
+    }
+
+    /// <summary>
+    /// The server answered (or a prompt is waiting) during a reconnect. The person may have to
+    /// act inside the session, so the overlay has to get out of the way now rather than when the
+    /// sign-in is complete.
+    /// </summary>
+    private void OnServerResponded(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.InvokeAsync(() => OnServerResponded(sender, e));
+            return;
+        }
+
+        if (sender is not IProtocolHost host) return;
+        if (!_coordinatorHosts.TryGetValue(host.ConnectionId, out var entry) ||
+            !ReferenceEquals(entry.Host, host)) return;
+        if (_reconnects.TryGetValue(host.ConnectionId, out var session)) CloseOverlay(session);
+    }
+
+    // ------------------------------------------------------------------ overlay
+
+    /// <summary>Puts the overlay on screen, unless this session's overlay is already there.</summary>
+    private void ShowOverlay(ReconnectSession session)
+    {
+        if (session.Overlay is not null) return;
+
+        var overlay = new ReconnectOverlayHandle();
+        overlay.CancelRequested += (_, _) => EndSession(session);
+        overlay.ManualCloseRequested += (_, _) => EndSession(session);
+        overlay.ManualReconnectRequested += (_, _) =>
+        {
+            if (IsCurrent(session)) _ = RunManualReconnectAsync(session);
+        };
+        session.Overlay = overlay;
+        ReconnectOverlayRequested?.Invoke(this, new ReconnectUiRequest(session.Model, overlay));
+    }
+
+    private static void CloseOverlay(ReconnectSession session)
+    {
+        var overlay = session.Overlay;
+        session.Overlay = null;
+        overlay?.Close?.Invoke();
+    }
+
+    private bool IsCurrent(ReconnectSession session) =>
+        !_disposed &&
+        _reconnects.TryGetValue(session.Model.Id, out var current) &&
+        ReferenceEquals(current, session);
+
+    private void PublishState(ReconnectSession session, TabState state) =>
+        _bus.Publish(new TabStateChangedEvent(session.Model.Id, state));
+
+    private static void CancelSafely(ReconnectSession session)
+    {
+        // Not disposed here: the loop may still be reading the token. It holds no unmanaged state.
+        try { session.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) { /* the loop finished first */ }
+    }
+
+    // ------------------------------------------------------------------ hosts
+
+    private void Forget(Guid id, IProtocolHost host)
+    {
+        _coordinatorHosts.Remove(id);
+        if (_activeId == id) _activeId = null;
+        try
+        {
+            host.DisconnectedAfterConnect -= OnDisconnectedAfterConnect;
+            host.ServerResponded -= OnServerResponded;
+        }
+        catch { /* a disposed host may throw */ }
+    }
+
+    /// <summary>Throws away the host of a failed reconnect attempt. The tab stays open.</summary>
+    private void DiscardHost(Guid id, IProtocolHost? host)
+    {
+        if (!_coordinatorHosts.TryGetValue(id, out var entry)) return;
+        if (host is not null && !ReferenceEquals(host, entry.Host)) return;
+
+        Forget(id, entry.Host);
+        HostDiscarded?.Invoke(this, entry.Host);
+        _ = DisposeHostSafelyAsync(entry.Host);
     }
 
     /// <summary>
     /// [CITED: audit C1] Disconnect-before-dispose for hosts that may still be connected
-    /// (e.g. ConnectStage timeout mid-handshake). Both steps are best-effort; COM-family
-    /// errors are logged as type + HResult only (T-04-EXC). Runs on the dispatcher —
-    /// <c>DisconnectAsync</c>'s plain awaits keep continuations on the STA (D-11).
+    /// (e.g. a connect timeout mid-handshake). Both steps are best-effort; COM-family errors are
+    /// logged as type + HResult only (T-04-EXC). Stays on the STA (D-11).
     /// </summary>
     private async Task DisposeHostSafelyAsync(IProtocolHost host)
     {
@@ -357,278 +632,44 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
                 "Disconnect before dispose threw: {ExceptionType} HResult={HResult:X8}",
                 ex.GetType().Name, ex.HResult);
         }
-        try
-        {
-            host.Dispose();
-        }
+        DisposeNow(host);
+    }
+
+    /// <summary>
+    /// [CITED: audit C2 + RDP-ACTIVEX-PITFALLS §3] The drop handler runs inside the control's own
+    /// OnDisconnected dispatch. Disposing there destroys the OCX while its event frame is still on
+    /// the native stack, so only the dispose is deferred.
+    /// </summary>
+    private void DisposeAfterEventFrame(IProtocolHost host) =>
+        _dispatcher.BeginInvoke(new Action(() => DisposeNow(host)));
+
+    private void DisposeNow(IProtocolHost host)
+    {
+        try { host.Dispose(); }
         catch (Exception ex)
         {
-            _logger.LogDebug(
-                "Dispose after disconnect threw: {ExceptionType} HResult={HResult:X8}",
+            _logger.LogError(
+                "Host dispose threw: {ExceptionType} HResult={HResult:X8}",
                 ex.GetType().Name, ex.HResult);
         }
     }
 
-    /// <summary>
-    /// Fallback handler for <see cref="CredentialRequestedEvent"/>. With the credential
-    /// prompt dialog wired into <c>ResolveCredentialsStage</c>, this event now only fires
-    /// for unresolved Own/Inherit cases (stored credential missing). Surface a
-    /// <see cref="ConnectionFailedEvent"/> so the failure toast shows feedback.
-    /// </summary>
-    private void OnCredentialRequested(CredentialRequestedEvent evt)
+    private void RunOnDispatcher(Action action)
     {
-        if (_disposed) return;
-        if (!_dispatcher.CheckAccess())
-        {
-            _dispatcher.InvokeAsync(() => OnCredentialRequested(evt));
-            return;
-        }
-
-        _logger.LogWarning(
-            "CredentialRequestedEvent for {Hostname} — no stored credential found. " +
-            "Configure credentials via Edit Connection or use CredentialMode.Prompt.",
-            evt.Connection.Hostname);
-        _bus.Publish(new ConnectionFailedEvent(
-            evt.Connection,
-            "No credentials found — configure via Edit Connection or switch to Prompt mode.",
-            null));
+        if (_dispatcher.CheckAccess()) action();
+        else _dispatcher.Invoke(action);
     }
 
-    private void OnConnectionClosed(ConnectionClosedEvent evt)
-    {
-        if (_disposed) return;
-        if (!_dispatcher.CheckAccess())
-        {
-            _dispatcher.InvokeAsync(() => OnConnectionClosed(evt));
-            return;
-        }
-
-        if (_coordinatorHosts.TryGetValue(evt.Connection.Id, out var entry))
-        {
-            var host = entry.Host;
-            _coordinatorHosts.Remove(evt.Connection.Id);
-            if (_activeId == evt.Connection.Id) _activeId = null;
-            try { host.DisconnectedAfterConnect -= OnDisconnectedAfterConnect; }
-            catch { /* disposed host may throw */ }
-            HostUnmounted?.Invoke(this, host);
-        }
-    }
-
-    /// <summary>
-    /// Plan 04-03 D-03/D-04/D-06/D-07 entry point. Fires when an established session
-    /// drops. Classifies the discReason; for retriable categories we run the
-    /// <see cref="RdpReconnectCoordinator"/> backoff loop, for auth/licensing we go
-    /// straight to the manual overlay. Either way we first dispose the current host
-    /// (D-04 fresh instance per attempt).
-    /// </summary>
-    internal void OnDisconnectedAfterConnect(object? sender, int discReason)
-    {
-        if (_disposed) return;
-        if (!_dispatcher.CheckAccess())
-        {
-            _dispatcher.InvokeAsync(() => OnDisconnectedAfterConnect(sender, discReason));
-            return;
-        }
-
-        if (sender is not IProtocolHost host) return;
-        // Phase 5: look up the connection model via the dict (keyed by ConnectionId)
-        // instead of the old single-slot tuple. Sender-identity check preserved.
-        if (!_coordinatorHosts.TryGetValue(host.ConnectionId, out var entry) ||
-            !ReferenceEquals(entry.Host, host)) return;
-
-        var model = entry.Model;
-        var category = DisconnectReasonClassifier.Classify(discReason);
-        _logger.LogInformation(
-            "Post-connect disconnect for {Hostname}: discReason={DiscReason} category={Category}",
-            model.Hostname, discReason, category);
-
-        // RELY-02: logoff from within the session -> close the tab, no overlay.
-        if (category == DisconnectCategory.Logoff)
-        {
-            if (_activeId == host.ConnectionId) _activeId = null;
-            try { host.DisconnectedAfterConnect -= OnDisconnectedAfterConnect; }
-            catch { /* disposed host may throw */ }
-            HostUnmounted?.Invoke(this, host);
-            _coordinatorHosts.Remove(host.ConnectionId);
-            // [CITED: audit C2 + RDP-ACTIVEX-PITFALLS §3] This handler runs synchronously
-            // inside the mstscax OnDisconnected event-dispatch frame (AxHost sink is on the
-            // native stack). Disposing here destroys the OCX while its own event frame is
-            // live — use-after-free/AV. Defer ONLY the Dispose out of the event frame;
-            // dict removal, unsubscribe, and HostUnmounted stay synchronous. OnDisconnected
-            // has already fired, so Connected==0 when the deferred Dispose runs and
-            // RdpHostControl's pumping fallback (audit C1) stays idle.
-            // Accepted edge: if the dispatcher shuts down before this queued dispose runs,
-            // the host is reclaimed at process exit (session already disconnected here).
-            _dispatcher.BeginInvoke(new Action(() =>
-            {
-                try { host.Dispose(); }
-                catch (Exception ex)
-                {
-                    _logger.LogError(
-                        "Deferred host dispose threw: {ExceptionType} HResult={HResult:X8}",
-                        ex.GetType().Name, ex.HResult);
-                }
-            }));
-            _bus.Publish(new ConnectionClosedEvent(model, DisconnectReason.RemoteDisconnect));
-            return;
-        }
-
-        // Session-drop path: deliberately do NOT raise HostUnmounted — the overlay
-        // must stay visible over the viewport until either a fresh host mounts
-        // (success) or the user closes the overlay. [CITED: audit A3] Because
-        // HostUnmounted is skipped, MainWindow's ReconnectOverlayRequested handler
-        // owns the dead WFH's cleanup (HostContainer removal + AirspaceSwapper
-        // unregister); it runs synchronously below, BEFORE the BeginInvoke-deferred
-        // Dispose, so the Host reference is still valid there. The old write-only
-        // `_suppressedHost` field that used to mark this path was dead state and
-        // was removed.
-        _coordinatorHosts.Remove(host.ConnectionId);
-        if (_activeId == host.ConnectionId) _activeId = null;
-        try { host.DisconnectedAfterConnect -= OnDisconnectedAfterConnect; }
-        catch { /* disposed host may throw */ }
-
-        // [CITED: audit C2 + RDP-ACTIVEX-PITFALLS §3] Same event-frame hazard as the
-        // Logoff branch above: defer ONLY the Dispose out of the mstscax OnDisconnected
-        // dispatch frame. Overlay request stays synchronous and in current order.
-        // Connected==0 already (OnDisconnected fired), so C1's pumping fallback stays idle.
-        // Accepted edge: if the dispatcher shuts down before this queued dispose runs,
-        // the host is reclaimed at process exit (session already disconnected here).
-        _dispatcher.BeginInvoke(new Action(() =>
-        {
-            try { host.Dispose(); }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    "Deferred host dispose threw: {ExceptionType} HResult={HResult:X8}",
-                    ex.GetType().Name, ex.HResult);
-            }
-        }));
-
-        var handle = new ReconnectOverlayHandle();
-        ReconnectOverlayRequested?.Invoke(this, new ReconnectUiRequest(model, handle));
-
-        if (!DisconnectReasonClassifier.ShouldAutoRetry(category))
-        {
-            // D-06: auth or licensing -> manual overlay only.
-            handle.SwitchToManual?.Invoke();
-            WireManualHandlers(handle, model);
-            return;
-        }
-
-        // Suppress auto-reconnect when another active connection targets the same host.
-        // Two sessions with the same user on the same VM steal each other's RDP session
-        // (discReason=3 ServerInitiated), creating an infinite reconnect loop.
-        if (category == DisconnectCategory.ServerInitiated &&
-            _coordinatorHosts.Values.Any(e => string.Equals(e.Model.Hostname, model.Hostname, StringComparison.OrdinalIgnoreCase)))
-        {
-            _logger.LogWarning(
-                "Suppressing auto-reconnect for {Hostname} — another active connection exists to the same host",
-                model.Hostname);
-            handle.SwitchToManual?.Invoke();
-            WireManualHandlers(handle, model);
-            return;
-        }
-
-        var oldCts = _reconnectCts;
-        oldCts?.Cancel();
-        oldCts?.Dispose();
-        _reconnectCts = new CancellationTokenSource();
-        handle.CancelRequested += (_, _) =>
-        {
-            try { _reconnectCts?.Cancel(); } catch { /* already disposed */ }
-        };
-        _ = RunAutoReconnectAsync(model, handle, _reconnectCts.Token);
-    }
-
-    private async Task RunAutoReconnectAsync(ConnectionModel model, ReconnectOverlayHandle handle, CancellationToken ct)
-    {
-        try
-        {
-            var success = await _reconnectCoordinator.RunAsync(
-                model,
-                reconnect: async m =>
-                {
-                    try
-                    {
-                        var result = await _connect.ConnectAsync(m);
-                        return result.Success;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(
-                            "Reconnect attempt for {Hostname} threw: {ExceptionType} HResult={HResult:X8}",
-                            m.Hostname, ex.GetType().Name, ex.HResult);
-                        return false;
-                    }
-                },
-                notifyAttempt: (attempt, delay) =>
-                {
-                    handle.UpdateAttempt?.Invoke(attempt, delay);
-                    _bus.Publish(new ReconnectingEvent(model, attempt, delay));
-                    return Task.CompletedTask;
-                },
-                ct);
-
-            if (success)
-            {
-                // ConnectStage already published ConnectionEstablishedEvent on success,
-                // which landed via OnHostCreated -> _active reset + HostMounted. Close
-                // the overlay so the fresh session is visible.
-                handle.Close?.Invoke();
-            }
-            else if (ct.IsCancellationRequested)
-            {
-                handle.Close?.Invoke();
-                _bus.Publish(new ConnectionClosedEvent(model, DisconnectReason.UserInitiated));
-            }
-            else
-            {
-                // D-05 cap hit -> manual overlay.
-                handle.SwitchToManual?.Invoke();
-                WireManualHandlers(handle, model);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(
-                "RunAutoReconnectAsync for {Hostname} threw: {ExceptionType} HResult={HResult:X8}",
-                model.Hostname, ex.GetType().Name, ex.HResult);
-            handle.Close?.Invoke();
-            _bus.Publish(new ConnectionClosedEvent(model, DisconnectReason.Error));
-        }
-    }
-
-    private void WireManualHandlers(ReconnectOverlayHandle handle, ConnectionModel model)
-    {
-        handle.ManualReconnectRequested += async (_, _) =>
-        {
-            handle.Close?.Invoke();
-            try
-            {
-                await _connect.ConnectAsync(model);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    "Manual reconnect for {Hostname} threw: {ExceptionType} HResult={HResult:X8}",
-                    model.Hostname, ex.GetType().Name, ex.HResult);
-            }
-        };
-        handle.ManualCloseRequested += (_, _) =>
-        {
-            handle.Close?.Invoke();
-            _bus.Publish(new ConnectionClosedEvent(model, DisconnectReason.UserInitiated));
-        };
-    }
+    // ------------------------------------------------------------------ shutdown
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
 
-        try { _reconnectCts?.Cancel(); } catch { /* already disposed */ }
-        try { _reconnectCts?.Dispose(); } catch { /* best-effort */ }
-        _reconnectCts = null;
+        foreach (var session in _reconnects.Values) CancelSafely(session);
+        _reconnects.Clear();
+        _pendingConnects.Clear();
 
         _bus.Unsubscribe<ConnectionRequestedEvent>(this);
         _bus.Unsubscribe<HostCreatedEvent>(this);
@@ -637,34 +678,46 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         _bus.Unsubscribe<ConnectionClosedEvent>(this);
         _bus.Unsubscribe<CredentialRequestedEvent>(this);
 
-        // D-08 (Phase 5): app-shutdown disconnect now runs through
-        // TabHostManager.CloseAllAsync, invoked from MainWindow.OnClosing in Plan 02.
-        // The coordinator still has a best-effort cleanup pass here for any hosts it
-        // knows about that TabHostManager never saw (edge case: failed Connect that
-        // never produced HostCreatedEvent won't register with TabHostManager, but
-        // OnHostCreated fires before ConnectStage so in practice this dict should
-        // already be empty by the time Dispose runs).
-        foreach (var entry in _coordinatorHosts.Values.ToList())
+        // Normally empty: closing the window closes every tab first. Sessions are still here when
+        // the app exits another way (Windows sign-out, restart after a crash).
+        var hosts = _coordinatorHosts.Values.Select(e => e.Host).ToList();
+        foreach (var id in _coordinatorHosts.Keys.ToList()) Forget(id, _coordinatorHosts[id].Host);
+        _activeId = null;
+        if (hosts.Count == 0) return;
+
+        // Ask every session to disconnect, then give them all together a few seconds. Waiting has
+        // to pump messages: the disconnect is reported through this same thread, and blocking it
+        // would make the app hang on exit forever.
+        foreach (var host in hosts)
         {
-            try { entry.Host.DisconnectedAfterConnect -= OnDisconnectedAfterConnect; }
-            catch { /* disposed host may throw */ }
-            try
-            {
-                _disconnect.DisconnectAsync(new DisconnectContext
-                {
-                    Connection = entry.Model,
-                    Host = entry.Host,
-                    Reason = DisconnectReason.AppShutdown,
-                }).GetAwaiter().GetResult();
-            }
+            try { _ = host.DisconnectAsync(); }
             catch (Exception ex)
             {
-                _logger.LogError(
-                    "Disconnect during coordinator dispose threw: {ExceptionType} HResult={HResult:X8}",
+                _logger.LogDebug(
+                    "Disconnect at exit threw: {ExceptionType} HResult={HResult:X8}",
                     ex.GetType().Name, ex.HResult);
             }
         }
-        _coordinatorHosts.Clear();
-        _activeId = null;
+
+        PumpUntil(() => hosts.All(h => !h.IsConnected), ShutdownGrace);
+
+        // A session that will not let go is left to process exit; disposing it would block again.
+        foreach (var host in hosts.Where(h => !h.IsConnected)) DisposeNow(host);
+    }
+
+    private void PumpUntil(Func<bool> done, TimeSpan limit)
+    {
+        if (done() || _dispatcher.HasShutdownStarted || !_dispatcher.CheckAccess()) return;
+
+        var deadline = DateTime.UtcNow + limit;
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(
+            TimeSpan.FromMilliseconds(50),
+            DispatcherPriority.Normal,
+            (_, _) => { if (done() || DateTime.UtcNow >= deadline) frame.Continue = false; },
+            _dispatcher);
+        try { Dispatcher.PushFrame(frame); }
+        catch (InvalidOperationException) { /* the dispatcher began shutting down */ }
+        finally { timer.Stop(); }
     }
 }

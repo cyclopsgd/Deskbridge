@@ -15,11 +15,23 @@ namespace Deskbridge.Core.Interfaces;
 public interface IMasterPasswordService
 {
     /// <summary>
-    /// Returns <c>true</c> when <c>auth.json</c> exists AND contains a parseable
-    /// hash. First-run code paths key off this to decide whether to show the
-    /// lock overlay in setup mode vs unlock mode.
+    /// Returns <c>true</c> when a password or PIN has been chosen. Also true when
+    /// <c>auth.json</c> is there but unreadable: a damaged file must not quietly turn into
+    /// "choose a new password". See <see cref="IsPasswordFileDamaged"/>.
     /// </summary>
     bool IsMasterPasswordSet();
+
+    /// <summary>
+    /// True when <c>auth.json</c> exists but holds no usable password, so no password can unlock
+    /// the app until the file is deleted.
+    /// </summary>
+    bool IsPasswordFileDamaged() => false;
+
+    /// <summary>
+    /// How long to wait before the next guess is looked at. Zero for the first few wrong guesses,
+    /// then it grows. <see cref="VerifyMasterPassword"/> refuses every guess during the wait.
+    /// </summary>
+    TimeSpan RemainingWait => TimeSpan.Zero;
 
     /// <summary>
     /// Computes a fresh PBKDF2 hash for <paramref name="password"/> and writes

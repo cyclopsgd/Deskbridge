@@ -24,7 +24,8 @@ public sealed record AppearanceRecord(
 /// Plan 06-02 lands and consumes <see cref="Window"/>; Plan 06-04 will read/write
 /// <see cref="Security"/> unchanged. <see cref="SchemaVersion"/> reserves shape
 /// for future migrations — values other than <c>1</c> cause <see cref="Services.WindowStateService.LoadAsync"/>
-/// to return defaults with a warning.
+/// to return defaults with a warning. <see cref="LegacyLoginsCopied"/> records that
+/// <see cref="Services.WindowsCredentialService.CopyLegacyLogins"/> has run, which it does once.
 /// </summary>
 public sealed record AppSettings(
     WindowStateRecord Window,
@@ -34,7 +35,8 @@ public sealed record AppSettings(
     AppearanceRecord? Appearance = null,
     BulkOperationsRecord? BulkOperations = null,
     UninstallRecord? Uninstall = null,
-    int SchemaVersion = 1)
+    int SchemaVersion = 1,
+    bool LegacyLoginsCopied = false)
 {
     /// <summary>Default-constructed settings — used as the fallback when <c>settings.json</c> is missing or invalid.</summary>
     public AppSettings() : this(WindowStateRecord.Default, SecuritySettingsRecord.Default, UpdateSettingsRecord.Default) { }
@@ -65,11 +67,14 @@ public sealed record WindowStateRecord(
 /// Security preferences consumed by Plan 06-04 (app lock). Defined here in Plan 06-02
 /// so the schema is locked before 06-04 executes — 06-04 only adds the consumer code,
 /// not a new settings file or schema migration.
+/// <para><see cref="CountSessionActivity"/>: when true, working inside a remote session also keeps
+/// the app unlocked. Off by default, as SEC-03 asks.</para>
 /// </summary>
 public sealed record SecuritySettingsRecord(
     int AutoLockTimeoutMinutes,
     bool LockOnMinimise,
-    bool RequireMasterPassword = true)
+    bool RequireMasterPassword = true,
+    bool CountSessionActivity = false)
 {
     /// <summary>Defaults match UI-SPEC §Settings Panel Additions (auto-lock = 15 minutes, lock-on-minimise = off, require password = on).</summary>
     public static SecuritySettingsRecord Default { get; } =
@@ -95,9 +100,11 @@ public sealed record UpdateSettingsRecord(
 /// app restarts. Null-coalesced to Default on load for backward compatibility
 /// with pre-Phase-9 settings.json files.
 /// </summary>
+/// <param name="CollapsedGroups">Folders that are closed in the tree. Null when all are open.</param>
 public sealed record PropertiesPanelRecord(
     bool IsConnectionCardExpanded = true,
-    bool IsCredentialsCardExpanded = true)
+    bool IsCredentialsCardExpanded = true,
+    IReadOnlyList<Guid>? CollapsedGroups = null)
 {
     public static PropertiesPanelRecord Default { get; } = new();
 }

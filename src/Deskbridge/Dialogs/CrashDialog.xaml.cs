@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text;
 using System.Windows;
-using Wpf.Ui;
 using Wpf.Ui.Controls;
 
 namespace Deskbridge.Dialogs;
@@ -9,7 +8,8 @@ namespace Deskbridge.Dialogs;
 /// <summary>
 /// Phase 6 Plan 06-04 (LOG-04, D-11, UI-SPEC §Crash Dialog) completion of the
 /// Plan 06-01 <c>TryShowCrashDialog</c> stub. Displays a modal ContentDialog
-/// with Copy Details + Restart actions per UI-SPEC.
+/// with Copy Details, Restart and Keep Working. The app survives the errors that
+/// get here, and restarting would close every open session.
 ///
 /// <para><b>Copy Details</b> flow — sets the dialog clipboard via
 /// <see cref="Clipboard.SetText(string)"/> then transforms the button label to
@@ -35,11 +35,10 @@ public partial class CrashDialog : ContentDialog
 {
     private readonly Exception _exception;
 
-    public CrashDialog(Exception exception, IContentDialogService service)
-        : base(service.GetDialogHostEx())
+    public CrashDialog(Exception exception, ContentDialogHost host)
+        : base(host)
     {
         ArgumentNullException.ThrowIfNull(exception);
-        ArgumentNullException.ThrowIfNull(service);
 
         _exception = exception;
         InitializeComponent();
@@ -85,8 +84,8 @@ public partial class CrashDialog : ContentDialog
     /// <summary>
     /// WPF-UI 4.2.0 doesn't expose <c>Cancel</c> on the ButtonClicked event
     /// args but DOES expose it on the Closing event args. Cancel the close
-    /// when Primary was the trigger (Copy Details must leave the dialog open);
-    /// allow the close for Close (Restart — we shut down ourselves afterwards).
+    /// when Primary was the trigger (Copy Details must leave the dialog open).
+    /// Secondary restarts the app; Close just closes the dialog.
     /// </summary>
     private void OnClosing(ContentDialog sender, ContentDialogClosingEventArgs e)
     {
@@ -95,6 +94,7 @@ public partial class CrashDialog : ContentDialog
             e.Cancel = true;
             return;
         }
+        if (e.Result != ContentDialogResult.Secondary) return;
 
         // Restart — spawn a fresh process from the current MainModule then
         // shutdown. A11 rationale: Velopack's RestartApp expects an Update.exe
@@ -107,6 +107,8 @@ public partial class CrashDialog : ContentDialog
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = fileName,
+                    // The new process waits for this one to close.
+                    Arguments = SingleInstance.RestartArgument,
                     UseShellExecute = false,
                 });
             }

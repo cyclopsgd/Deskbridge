@@ -17,6 +17,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Deskbridge.Tests", "tests\D
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Deskbridge.Benchmarks", "tests\Deskbridge.Benchmarks\Deskbridge.Benchmarks.csproj", "{822EB821-0DFE-4D48-9B40-F529B990FF20}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Deskbridge.UiTests", "tests\Deskbridge.UiTests\Deskbridge.UiTests.csproj", "{9810227D-1549-4390-B262-D09050DE693D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -87,6 +89,18 @@ Global
 		{822EB821-0DFE-4D48-9B40-F529B990FF20}.Release|x64.Build.0 = Release|Any CPU
 		{822EB821-0DFE-4D48-9B40-F529B990FF20}.Release|x86.ActiveCfg = Release|Any CPU
 		{822EB821-0DFE-4D48-9B40-F529B990FF20}.Release|x86.Build.0 = Release|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Debug|x64.Build.0 = Debug|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Debug|x86.Build.0 = Debug|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Release|x64.ActiveCfg = Release|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Release|x64.Build.0 = Release|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Release|x86.ActiveCfg = Release|Any CPU
+		{9810227D-1549-4390-B262-D09050DE693D}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -97,5 +111,6 @@ Global
 		{E722F5BE-1C7E-4043-93BC-A733DFF62B36} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{8AF60B42-0B52-4E7D-A058-EB5E08C1DB35} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{822EB821-0DFE-4D48-9B40-F529B990FF20} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{9810227D-1549-4390-B262-D09050DE693D} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal

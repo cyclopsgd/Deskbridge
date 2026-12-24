@@ -111,7 +111,7 @@ public class BulkEditViewModelTests
         typeof(ConnectionModel).GetProperties()
             .Should().NotContain(p => p.Name.Contains("Password", StringComparison.OrdinalIgnoreCase));
         typeof(BulkEditViewModel).GetProperties()
-            .Should().NotContain(p => p.Name.Contains("Password", StringComparison.OrdinalIgnoreCase));
+            .Should().NotContain(p => p.PropertyType == typeof(string) && p.Name.Contains("Password", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

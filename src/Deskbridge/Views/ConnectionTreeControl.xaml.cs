@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using Deskbridge.ViewModels;
@@ -28,6 +29,9 @@ public partial class ConnectionTreeControl : UserControl
         DataContext = viewModel;
         InitializeComponent();
 
+        // handledEventsToo: the rows mark the arrow keys as handled when they act on them.
+        ConnectionTree.AddHandler(KeyDownEvent, new KeyEventHandler(TreeView_KeyDown), handledEventsToo: true);
+
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -42,6 +46,7 @@ public partial class ConnectionTreeControl : UserControl
         _subscribedRootItems = _viewModel.RootItems;
         _subscribedRootItems.CollectionChanged += RootItems_CollectionChanged;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
+        UpdatePasswordFieldVisibility();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -75,8 +80,8 @@ public partial class ConnectionTreeControl : UserControl
         {
             UpdateQuickPropertiesRowHeight();
         }
-        else if (e.PropertyName == nameof(ConnectionTreeViewModel.HasStoredCredential)
-              || e.PropertyName == nameof(ConnectionTreeViewModel.PrimarySelectedItem))
+        else if (e.PropertyName is nameof(ConnectionTreeViewModel.ShowQuickPasswordField)
+              or nameof(ConnectionTreeViewModel.PrimarySelectedItem))
         {
             UpdatePasswordFieldVisibility();
         }
@@ -89,9 +94,12 @@ public partial class ConnectionTreeControl : UserControl
 
     private void UpdateEmptyState()
     {
-        EmptyStateOverlay.Visibility = _viewModel.RootItems.Count == 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        var empty = _viewModel.RootItems.Count == 0;
+        var searching = !string.IsNullOrWhiteSpace(_viewModel.SearchText);
+        EmptyStateOverlay.Visibility = Show(empty && !searching);
+        NoMatchesText.Visibility = Show(empty && searching);
+
+        static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
@@ -171,20 +179,22 @@ public partial class ConnectionTreeControl : UserControl
                 break;
 
             case Key.Escape:
-                // Escape: Deselect all (snapshot SelectedItems before iterating — IsSelected
-                // setters shouldn't mutate the collection today but defense-in-depth is cheap).
-                {
-                    var snapshot = _viewModel.SelectedItems.ToList();
-                    foreach (var item in snapshot)
-                    {
-                        item.IsSelected = false;
-                    }
-                }
-                _viewModel.SelectedItems.Clear();
-                _viewModel.PrimarySelectedItem = null;
+                _viewModel.SelectOnly(null);
                 e.Handled = true;
                 break;
         }
+    }
+
+    /// <summary>
+    /// The arrow keys move WPF's own selection. This makes the app's selection follow, so that
+    /// Enter, Delete and the properties panel act on the row the keyboard is on.
+    /// </summary>
+    private void TreeView_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right or Key.Home or Key.End
+            or Key.PageUp or Key.PageDown)) return;
+        if (Keyboard.FocusedElement is not TreeViewItem { DataContext: TreeItemViewModel item }) return;
+        if (item != _viewModel.PrimarySelectedItem || _viewModel.SelectedItems.Count != 1) _viewModel.SelectOnly(item);
     }
 
     // --- Double-click: connect (or toggle group expand) ---
@@ -221,19 +231,7 @@ public partial class ConnectionTreeControl : UserControl
 
         if (treeViewItem.DataContext is not TreeItemViewModel item) return;
 
-        // Select the item if not already in selection
-        if (!item.IsSelected)
-        {
-            // Deselect others (snapshot to avoid modification during enumeration) and select this one
-            var snapshot = _viewModel.SelectedItems.ToList();
-            foreach (var sel in snapshot)
-                sel.IsSelected = false;
-            _viewModel.SelectedItems.Clear();
-
-            item.IsSelected = true;
-            _viewModel.SelectedItems.Add(item);
-            _viewModel.PrimarySelectedItem = item;
-        }
+        if (!item.IsSelected) _viewModel.SelectOnly(item);
 
         // Determine which context menu to show
         //
@@ -366,113 +364,114 @@ public partial class ConnectionTreeControl : UserControl
         }
     }
 
-    // Quick properties inline edit handlers -- save on focus loss
-    //
-    // Defensive guard: exceptions from these handlers propagate back into the WPF
-    // input pipeline (PasswordBox.OnLostFocus → InputManager → Dispatcher) and
-    // terminate the process. A misconfigured credential store must not kill the
-    // UI thread. Log and swallow — the ViewModel is responsible for state, and
-    // the user can retry via the editor dialog.
-    private void QuickProperty_LostFocus(object sender, RoutedEventArgs e)
+    // --- Quick properties: a field is saved when it loses focus or Enter is pressed ---
+
+    private void QuickProperty_LostFocus(object sender, RoutedEventArgs e) => SaveQuickField(sender);
+
+    private void GroupQuickProperty_LostFocus(object sender, RoutedEventArgs e) => SaveQuickField(sender);
+
+    /// <summary>
+    /// Before the selection changes, because the fields then show the next item and what was typed
+    /// for this one would be gone.
+    /// </summary>
+    private void TreeView_PreviewMouseDown(object sender, MouseButtonEventArgs e) => CommitQuickEdit();
+
+    /// <summary>Saves the field that is being typed in, if any.</summary>
+    internal void CommitQuickEdit()
     {
+        if (QuickPasswordArea.IsKeyboardFocusWithin) EndPasswordEdit(save: true);
+        else if (Keyboard.FocusedElement is TextBox box && QuickPropertiesBody.IsAncestorOf(box)) SaveQuickField(box);
+    }
+
+    private void SaveQuickField(object sender)
+    {
+        // Exceptions here would go back into WPF's input handling and end the app.
         try
         {
-            if (_viewModel.PrimarySelectedItem is ConnectionTreeItemViewModel connVm)
+            // This runs before the binding's own LostFocus update, so the new text has to be sent
+            // to the view model first. Without it the old value is what gets saved.
+            if (sender is TextBox box && box.GetBindingExpression(TextBox.TextProperty) is { } binding)
             {
-                _viewModel.SaveConnectionFromQuickEdit(connVm);
+                binding.UpdateSource();
+                if (binding.HasError)
+                {
+                    binding.UpdateTarget();
+                    _viewModel.ShowError("Change not saved", "The port must be a number.");
+                    return;
+                }
+            }
+
+            switch (_viewModel.PrimarySelectedItem)
+            {
+                case ConnectionTreeItemViewModel connection:
+                    _viewModel.SaveConnectionFromQuickEdit(connection);
+                    break;
+                case GroupTreeItemViewModel group:
+                    _viewModel.SaveGroupFromQuickEdit(group);
+                    break;
             }
         }
         catch (Exception ex)
         {
-            Serilog.Log.Error(ex, "QuickProperty_LostFocus handler threw");
+            Serilog.Log.Error(ex, "Saving a quick property failed");
         }
     }
 
-    private bool _suppressPasswordChanged;
+    private void QuickProperties_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Enter or Key.Escape)) return;
+        if (QuickPasswordArea.IsKeyboardFocusWithin)
+        {
+            // Enter on the Cancel button means cancel.
+            if (Keyboard.FocusedElement is ButtonBase && e.Key == Key.Enter) return;
+            EndPasswordEdit(save: e.Key == Key.Enter);
+            e.Handled = true;
+        }
+        else if (Keyboard.FocusedElement is TextBox box)
+        {
+            if (e.Key == Key.Enter) SaveQuickField(box);
+            else box.GetBindingExpression(TextBox.TextProperty)?.UpdateTarget();
+            box.SelectAll();
+            e.Handled = true;
+        }
+    }
 
     private void UpdatePasswordFieldVisibility()
     {
-        _suppressPasswordChanged = true;
         QuickPasswordBox.Password = "";
-        _suppressPasswordChanged = false;
-        Serilog.Log.Debug(
-            "QuickPassword state: IsQuickPasswordVisible={Visible} ShowButton={Button} ShowField={Field} HasStored={Stored}",
-            _viewModel.IsQuickPasswordVisible,
-            _viewModel.ShowQuickPasswordButton,
-            _viewModel.ShowQuickPasswordField,
-            _viewModel.HasStoredCredential);
-    }
-
-    private void QuickPassword_GotFocus(object sender, RoutedEventArgs e)
-    {
-    }
-
-    private void QuickPassword_PasswordChanged(object sender, RoutedEventArgs e)
-    {
-        if (_suppressPasswordChanged) return;
-        // Save handled on LostFocus via QuickProperty_LostFocus or dedicated handler
+        if (_viewModel.ShowQuickPasswordField)
+        {
+            Dispatcher.InvokeAsync(() => QuickPasswordBox.Focus(), System.Windows.Threading.DispatcherPriority.Input);
+        }
     }
 
     private void QuickPassword_LostFocus(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            var pw = QuickPasswordBox.Password;
-            if (!string.IsNullOrEmpty(pw))
-            {
-                _viewModel.SaveQuickPassword(pw);
-                _viewModel.RefreshStoredCredentialState();
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "QuickPassword_LostFocus handler threw");
-        }
+        // Moving to the Save, Cancel or show-password button is not leaving.
+        if (QuickPasswordArea.IsKeyboardFocusWithin) return;
+        EndPasswordEdit(save: true);
     }
 
-    private void QuickPasswordChange_Click(object sender, RoutedEventArgs e)
-    {
-        _viewModel.StartQuickPasswordChange();
-    }
-
-    private void QuickPasswordClear_Click(object sender, RoutedEventArgs e)
-    {
-        _viewModel.ClearQuickPassword();
-        QuickPasswordBox.Password = "";
-    }
-
-    private void QuickPasswordCancel_Click(object sender, RoutedEventArgs e)
-    {
-        _viewModel.CancelQuickPasswordChange();
-        QuickPasswordBox.Password = "";
-    }
-
-    private void QuickPasswordSave_Click(object sender, RoutedEventArgs e)
-    {
-        var pw = QuickPasswordBox.Password;
-        if (!string.IsNullOrEmpty(pw))
-        {
-            _viewModel.SaveQuickPassword(pw);
-            _viewModel.RefreshStoredCredentialState();
-        }
-        _viewModel.CancelQuickPasswordChange();
-        QuickPasswordBox.Password = "";
-    }
-
-    private void GroupQuickProperty_LostFocus(object sender, RoutedEventArgs e)
+    private void EndPasswordEdit(bool save)
     {
         try
         {
-            if (_viewModel.PrimarySelectedItem is GroupTreeItemViewModel groupVm)
-            {
-                _viewModel.SaveGroupFromQuickEdit(groupVm);
-            }
+            var password = QuickPasswordBox.Password;
+            QuickPasswordBox.Password = "";
+            if (save && password.Length > 0) _viewModel.SaveQuickPassword(password);
+            _viewModel.CancelQuickPasswordChange();
         }
         catch (Exception ex)
         {
-            Serilog.Log.Error(ex, "GroupQuickProperty_LostFocus handler threw");
+            Serilog.Log.Error(ex, "Saving the quick password failed");
         }
     }
+
+    private void QuickPasswordChange_Click(object sender, RoutedEventArgs e) => _viewModel.StartQuickPasswordChange();
+
+    private void QuickPasswordCancel_Click(object sender, RoutedEventArgs e) => EndPasswordEdit(save: false);
+
+    private void QuickPasswordSave_Click(object sender, RoutedEventArgs e) => EndPasswordEdit(save: true);
 
     private void ComboBox_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
     {

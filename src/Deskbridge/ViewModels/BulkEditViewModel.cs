@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Deskbridge.Core.Models;
+using Deskbridge.Core.Services;
 
 namespace Deskbridge.ViewModels;
 
@@ -51,13 +52,16 @@ public partial class BulkEditField<T> : ObservableObject
     partial void OnIsEnabledChanged(bool value) => _onEnabledChanged();
 }
 
+public sealed record WarnOption(bool Value, string DisplayName);
+
 /// <summary>
 /// BULK-03 — Bulk Edit ViewModel. Intentionally dependency-light: it takes only the selected
 /// <see cref="ConnectionModel"/>s (and an optional group list for the Group ComboBox) so its
 /// field-diff / per-field-enable / apply / validate logic is unit-testable with zero mocks.
 /// </summary>
 /// <remarks>
-/// Editable set is non-secret only: Hostname, Port, CredentialMode, Username, Domain, GroupId.
+/// Editable set is non-secret only: Hostname, Port, CredentialMode, Username, Domain, GroupId and
+/// the server verification warning.
 /// <para><b>Name is excluded</b> (each connection keeps its unique name — bulk-renaming is
 /// nonsensical).</para>
 /// <para><b>No password / credential secret is ever read or written here</b> (T-23-04). Credential
@@ -95,7 +99,12 @@ public partial class BulkEditViewModel : ObservableObject
         UsernameField = BuildField(m => m.Username, (string?)null);
         DomainField = BuildField(m => m.Domain, (string?)null);
         GroupField = BuildField(m => m.GroupId, (Guid?)null);
+        WarnField = BuildField(m => m.AuthenticationLevel != 0, true, warn => warn, true);
+        CredentialModeField.PropertyChanged += (_, _) => OnPropertyChanged(nameof(RemovesPasswords));
     }
+
+    /// <summary>"Prompt" means no saved password, so choosing it for everything removes them.</summary>
+    public bool RemovesPasswords => IsCredentialModeEnabled && CredentialModeField.Value == CredentialMode.Prompt;
 
     public ObservableCollection<GroupDisplayItem> AvailableGroups { get; }
 
@@ -122,6 +131,15 @@ public partial class BulkEditViewModel : ObservableObject
     public BulkEditField<string?> UsernameField { get; }
     public BulkEditField<string?> DomainField { get; }
     public BulkEditField<Guid?> GroupField { get; }
+
+    /// <summary>Whether to warn before connecting to a server that can't be verified.</summary>
+    public BulkEditField<bool> WarnField { get; }
+
+    public IReadOnlyList<WarnOption> WarnOptions { get; } =
+    [
+        new WarnOption(true, "Warn me"),
+        new WarnOption(false, "Connect without asking"),
+    ];
 
     // --- Flat per-field enable proxies (two-way bound by the dialog checkboxes) ---
     // These forward to the field objects so the XAML can bind IsXxxEnabled directly and
@@ -163,13 +181,19 @@ public partial class BulkEditViewModel : ObservableObject
         set => GroupField.IsEnabled = value;
     }
 
+    public bool IsWarnEnabled
+    {
+        get => WarnField.IsEnabled;
+        set => WarnField.IsEnabled = value;
+    }
+
     /// <summary>
     /// True when at least one field is enabled. Drives the dialog's Apply button
     /// (IsPrimaryButtonEnabled). Recomputed whenever any per-field enable flag changes.
     /// </summary>
     public bool CanApply =>
         IsHostnameEnabled || IsPortEnabled || IsCredentialModeEnabled
-        || IsUsernameEnabled || IsDomainEnabled || IsGroupEnabled;
+        || IsUsernameEnabled || IsDomainEnabled || IsGroupEnabled || IsWarnEnabled;
 
     /// <summary>
     /// Pure, no-throw validation gate (T-23-03). Returns false when an ENABLED field has an
@@ -208,7 +232,7 @@ public partial class BulkEditViewModel : ObservableObject
         foreach (var model in targets)
         {
             if (IsHostnameEnabled)
-                model.Hostname = HostnameField.Value;
+                model.Hostname = HostnameField.Value.Trim();
 
             if (IsPortEnabled && int.TryParse(PortField.Value, out var port))
                 model.Port = port;
@@ -222,8 +246,14 @@ public partial class BulkEditViewModel : ObservableObject
             if (IsDomainEnabled)
                 model.Domain = DomainField.Value;
 
+            if (IsUsernameEnabled || IsDomainEnabled)
+                (model.Username, model.Domain) = StoredLogin.Clean(model.Username, model.Domain);
+
             if (IsGroupEnabled)
                 model.GroupId = GroupField.Value;
+
+            if (IsWarnEnabled)
+                model.AuthenticationLevel = WarnField.Value ? 2u : 0u;
 
             // Name is intentionally never written. No password/credential write occurs here.
             model.UpdatedAt = DateTime.UtcNow;

@@ -245,45 +245,4 @@ public sealed class LockOverlayViewModelTests
         vm.IsPasswordMode.Should().BeFalse();
         vm.PasswordPlaceholder.Should().Be("PIN");
     }
-
-    // --------------------------------------------------------------------
-    // Test 8 — Source-grep (Pitfall 8): the dialog code-behind must contain the
-    //          Enter-in-PasswordBox guard. KeyEventArgs has internal-only ctors
-    //          so direct invocation would need reflection into WPF internals.
-    //          Pattern matches DiCompositionTests.CommandPaletteDialog_Has_Pitfall8_EnterHandler.
-    // --------------------------------------------------------------------
-    [Fact]
-    public void LockOverlayDialog_HasPitfall8EnterHandler()
-    {
-        var solutionRoot = FindSolutionRoot(AppContext.BaseDirectory);
-        var dlgCs = System.IO.File.ReadAllText(System.IO.Path.Combine(solutionRoot,
-            "src", "Deskbridge", "Dialogs", "LockOverlayDialog.xaml.cs"));
-
-        dlgCs.Should().Contain("Dialog_PreviewKeyDown");
-        dlgCs.Should().Contain("Key.Enter");
-        dlgCs.Should().Contain("PasswordBox");
-        dlgCs.Should().Contain("UnlockCommand");
-        dlgCs.Should().Contain("e.Handled = true");
-
-        // And the XAML declares IsFooterVisible="False" + opaque ContentDialogSmokeFill override
-        var dlgXaml = System.IO.File.ReadAllText(System.IO.Path.Combine(solutionRoot,
-            "src", "Deskbridge", "Dialogs", "LockOverlayDialog.xaml"));
-
-        dlgXaml.Should().Contain("IsFooterVisible=\"False\"");
-        dlgXaml.Should().Contain("ContentDialogSmokeFill",
-            "SEC-02 full-window opaque override per user checkpoint feedback — SmokeGrid " +
-            "Fill is bound to DynamicResource ContentDialogSmokeFill; overriding the brush " +
-            "key at dialog scope makes the backdrop opaque and prevents shell bleed-through");
-    }
-
-    private static string FindSolutionRoot(string startPath)
-    {
-        var dir = new System.IO.DirectoryInfo(startPath);
-        while (dir is not null)
-        {
-            if (dir.GetFiles("Deskbridge.sln").Length > 0) return dir.FullName;
-            dir = dir.Parent;
-        }
-        throw new InvalidOperationException($"Could not locate Deskbridge.sln from {startPath}");
-    }
 }

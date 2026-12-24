@@ -44,8 +44,17 @@ public sealed class MasterPasswordService : IMasterPasswordService
     private static readonly HashAlgorithmName Alg = HashAlgorithmName.SHA256;
     private static readonly string VersionPrefix = $"v{CurrentSchemaVersion}";
 
+    /// <summary>Wrong guesses allowed before waiting starts.</summary>
+    internal const int FreeGuesses = 5;
+
+    private static readonly TimeSpan LongestWait = TimeSpan.FromMinutes(5);
+
     private readonly string _directory;
     private readonly string _filePath;
+    private readonly TimeProvider _time;
+
+    private int _wrongGuesses;
+    private DateTimeOffset _nextGuessAt = DateTimeOffset.MinValue;
 
     /// <summary>Production ctor — resolves <c>%AppData%/Deskbridge/auth.json</c>.</summary>
     public MasterPasswordService()
@@ -59,9 +68,10 @@ public sealed class MasterPasswordService : IMasterPasswordService
     /// Test / non-roaming ctor. <paramref name="directory"/> must be the DIRECTORY
     /// (e.g. a <c>TempDirScope</c> path); <c>auth.json</c> is appended automatically.
     /// </summary>
-    public MasterPasswordService(string directory)
+    public MasterPasswordService(string directory, TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(directory);
+        _time = time ?? TimeProvider.System;
         _directory = directory;
         _filePath = Path.Combine(_directory, "auth.json");
         try
@@ -126,19 +136,50 @@ public sealed class MasterPasswordService : IMasterPasswordService
 
     public bool IsMasterPasswordSet()
     {
+        // The file being there is what counts. Treating an unreadable one as "no password yet"
+        // would let anyone at the keyboard choose a new password by damaging it.
+        return File.Exists(_filePath);
+    }
+
+    public bool IsPasswordFileDamaged()
+    {
         if (!File.Exists(_filePath)) return false;
         try
         {
             var auth = ReadAuthFile();
-            return auth is not null && !string.IsNullOrEmpty(auth.PasswordHash);
+            return auth is null
+                || auth.SchemaVersion != CurrentSchemaVersion
+                || !IsWellFormed(auth.PasswordHash);
+        }
+        catch (JsonException ex)
+        {
+            Log.Warning(ex, "auth.json is damaged");
+            return true;
         }
         catch (Exception ex)
         {
-            // Corrupt file on disk is NOT "master password set" — the user should
-            // be shown the first-run setup path. Log for diagnosis.
-            Log.Warning(ex, "auth.json present but unreadable - treating as unset");
+            // Locked by a backup or virus scanner, most likely. Not damaged; try again later.
+            Log.Warning(ex, "auth.json could not be read");
             return false;
         }
+    }
+
+    public TimeSpan RemainingWait
+    {
+        get
+        {
+            var left = _nextGuessAt - _time.GetUtcNow();
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        }
+    }
+
+    private static bool IsWellFormed(string? stored)
+    {
+        var parts = stored?.Split('.');
+        if (parts is not { Length: 3 } || parts[0] != VersionPrefix) return false;
+        Span<byte> buffer = stackalloc byte[SaltBytes + KeyBytes];
+        return Convert.TryFromBase64String(parts[1], buffer, out var salt) && salt == SaltBytes
+            && Convert.TryFromBase64String(parts[2], buffer, out var key) && key == KeyBytes;
     }
 
     public void SetMasterPassword(string password)
@@ -187,6 +228,7 @@ public sealed class MasterPasswordService : IMasterPasswordService
     public bool VerifyMasterPassword(string password)
     {
         ArgumentNullException.ThrowIfNull(password);
+        if (RemainingWait > TimeSpan.Zero) return false;
         try
         {
             var auth = ReadAuthFile();
@@ -196,13 +238,36 @@ public sealed class MasterPasswordService : IMasterPasswordService
                 Log.Warning("auth.json has unknown SchemaVersion={Version} - verify rejected", auth.SchemaVersion);
                 return false;
             }
-            return Verify(password, auth.PasswordHash);
+            var correct = Verify(password, auth.PasswordHash);
+            CountGuess(correct);
+            return correct;
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "VerifyMasterPassword failed to read auth.json");
             return false;
         }
+    }
+
+    /// <summary>
+    /// Five wrong guesses are free, then each further one doubles the wait: 5 s, 10 s, 20 s, up
+    /// to 5 minutes. The count is kept in memory only, so restarting the app clears it; the lock
+    /// keeps out people passing by, not somebody with access to the Windows account.
+    /// </summary>
+    internal void CountGuess(bool correct)
+    {
+        if (correct)
+        {
+            _wrongGuesses = 0;
+            _nextGuessAt = DateTimeOffset.MinValue;
+            return;
+        }
+
+        _wrongGuesses++;
+        if (_wrongGuesses < FreeGuesses) return;
+        var doublings = Math.Min(_wrongGuesses - FreeGuesses, 10);
+        var wait = TimeSpan.FromSeconds(5 * Math.Pow(2, doublings));
+        _nextGuessAt = _time.GetUtcNow() + (wait < LongestWait ? wait : LongestWait);
     }
 
     private AuthFile? ReadAuthFile()

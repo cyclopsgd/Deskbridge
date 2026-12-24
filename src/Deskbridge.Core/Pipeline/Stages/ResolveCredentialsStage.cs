@@ -33,13 +33,19 @@ public sealed class ResolveCredentialsStage(
             case CredentialMode.Own:
             {
                 var cred = creds.GetForConnection(c);
+                if (cred is null && ctx.IsReconnect)
+                {
+                    // The tab is still open and shows why it could not reconnect.
+                    log.LogInformation("No own credential for {Hostname} on reconnect", c.Hostname);
+                    return new PipelineResult(false, "No saved password for this connection") { NeedsUser = true };
+                }
                 if (cred is null)
                 {
                     log.LogInformation("No own credential for {Hostname} — prompting", c.Hostname);
                     bus.Publish(new CredentialRequestedEvent(c));
                     return new PipelineResult(false, "Credentials not found (own)");
                 }
-                ApplyCredential(ctx, cred);
+                ApplyOwnCredential(ctx, cred);
                 log.LogInformation("Credentials resolved for {Hostname}", c.Hostname);
                 return new PipelineResult(true);
             }
@@ -61,7 +67,7 @@ public sealed class ResolveCredentialsStage(
                 var ownCred = creds.GetForConnection(c);
                 if (ownCred is not null)
                 {
-                    ApplyCredential(ctx, ownCred);
+                    ApplyOwnCredential(ctx, ownCred);
                     log.LogInformation(
                         "Inherited credential not found for {Hostname} -- fell back to own credential",
                         c.Hostname);
@@ -79,6 +85,14 @@ public sealed class ResolveCredentialsStage(
 
     private async Task<PipelineResult> PromptForCredentialsAsync(ConnectionContext ctx)
     {
+        if (!ctx.AllowPrompt)
+        {
+            // A background retry. Opening a prompt here would interrupt whatever the person is
+            // doing now, once per attempt.
+            log.LogInformation("Reconnect of {Hostname} needs credentials; waiting for the user", ctx.Connection.Hostname);
+            return new PipelineResult(false, "Sign-in needed") { NeedsUser = true };
+        }
+
         if (promptService is null)
         {
             log.LogWarning(
@@ -94,12 +108,32 @@ public sealed class ResolveCredentialsStage(
         if (cred is null)
         {
             log.LogInformation("User cancelled credential prompt for {Hostname}", ctx.Connection.Hostname);
-            return new PipelineResult(false, "User cancelled credential prompt");
+            return new PipelineResult(false, "User cancelled credential prompt") { NeedsUser = true };
         }
 
         ApplyCredential(ctx, cred);
         log.LogInformation("Credentials provided via prompt for {Hostname}", ctx.Connection.Hostname);
         return new PipelineResult(true);
+    }
+
+    /// <summary>
+    /// For a connection's own login the connection says who, and Credential Manager only has the
+    /// password. Its copy of the name fills in for older connections that have none.
+    /// </summary>
+    private static void ApplyOwnCredential(ConnectionContext ctx, NetworkCredential cred)
+    {
+        var c = ctx.Connection;
+        if (string.IsNullOrWhiteSpace(c.Username))
+        {
+            ApplyCredential(ctx, cred);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(c.Domain)
+            && string.Equals(c.Username, cred.UserName, StringComparison.OrdinalIgnoreCase))
+        {
+            c.Domain = cred.Domain;
+        }
+        ctx.ResolvedPassword = cred.Password;  // Do NOT log
     }
 
     private static void ApplyCredential(ConnectionContext ctx, NetworkCredential cred)

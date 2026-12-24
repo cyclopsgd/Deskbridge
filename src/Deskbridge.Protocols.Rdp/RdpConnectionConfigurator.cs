@@ -10,15 +10,14 @@ namespace Deskbridge.Protocols.Rdp;
 /// applying Phase 4 defaults from 04-RESEARCH.md Pattern 4 and 04-CONTEXT.md Specifics.
 ///
 /// <para><b>Phase 4 defaults (research-verified, D-04 etc.):</b>
-/// SmartSizing=true, EnableCredSspSupport=true, CachePersistenceActive=0 (GDI mitigation),
+/// EnableCredSspSupport=true, CachePersistenceActive=0 (GDI mitigation),
 /// BitmapPeristence=0 (COM typelib misspelling — do NOT "fix"), KeyboardHookMode=0,
 /// GrabFocusOnConnect=false, EnableAutoReconnect=false (D-04 we own reconnect),
 /// ContainerHandledFullScreen=0 (Phase 6 CMD-04 toggles this).</para>
 ///
-/// <para><b>Phase 16 (STAB-03):</b> Prefers viewport-matched resolution from
-/// <c>ConnectionContext.Properties["ViewportPixelWidth"]</c>/<c>["ViewportPixelHeight"]</c>
-/// over the hardcoded 1920x1080 fallback. Sets <c>SmartSizing=false</c> when viewport-matched
-/// for 1:1 pixel mapping (no StretchBlt blur). DPI scale factors are communicated via
+/// <para><b>Desktop size:</b> see <see cref="ViewportMeasurement.ChooseDesktopSize"/>, fed from
+/// <c>ConnectionContext.Properties["ViewportPixelWidth"]</c>/<c>["ViewportPixelHeight"]</c>.
+/// DPI scale factors are communicated via
 /// <see cref="IMsRdpExtendedSettings"/> when <c>Properties["DpiPercent"]</c> is present.</para>
 ///
 /// <para><b>Security:</b> This class MUST NOT set the password. Password is written
@@ -37,30 +36,13 @@ public static class RdpConnectionConfigurator
 
         // STAB-03: Prefer viewport-matched resolution over hardcoded 1920x1080.
         // MainWindow.OnHostMounted writes these properties after measuring ViewportGrid.
-        int desktopW, desktopH;
-        bool viewportMatched = false;
-        if (ctx.Properties.TryGetValue("ViewportPixelWidth", out var vpw) && vpw is int w && w > 0
-            && ctx.Properties.TryGetValue("ViewportPixelHeight", out var vph) && vph is int h && h > 0)
-        {
-            desktopW = ViewportMeasurement.ClampDesktopDimension(w);
-            desktopH = ViewportMeasurement.ClampDesktopDimension(h);
-            viewportMatched = true;
-        }
-        else
-        {
-            // Fallback: user-specified display settings or safe default
-            desktopW = c.DisplaySettings?.Width is > 0 ? c.DisplaySettings.Width.Value : 1920;
-            desktopH = c.DisplaySettings?.Height is > 0 ? c.DisplaySettings.Height.Value : 1080;
-        }
-        rdp.DesktopWidth = desktopW;
-        rdp.DesktopHeight = desktopH;
-
-        // SmartSizing=false when viewport-matched (1:1 pixel mapping, no StretchBlt blur).
-        // SmartSizing=true only for the fallback path where the desktop resolution may not
-        // match the viewport — scaling prevents a letterboxed remote desktop.
-        rdp.AdvancedSettings9.SmartSizing = viewportMatched
-            ? false
-            : (c.DisplaySettings?.SmartSizing ?? true);
+        var size = ViewportMeasurement.ChooseDesktopSize(
+            c.DisplaySettings,
+            ctx.Properties.TryGetValue("ViewportPixelWidth", out var vpw) ? vpw as int? : null,
+            ctx.Properties.TryGetValue("ViewportPixelHeight", out var vph) ? vph as int? : null);
+        rdp.DesktopWidth = size.Width;
+        rdp.DesktopHeight = size.Height;
+        rdp.AdvancedSettings9.SmartSizing = size.ScaleToFit;
 
         rdp.ColorDepth = 32;
 

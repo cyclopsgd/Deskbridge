@@ -5,6 +5,8 @@ using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Models;
 using Deskbridge.Core.Settings;
 using Deskbridge.Models;
+using Deskbridge.Protocols.Rdp;
+using Deskbridge.Services;
 using Serilog;
 
 namespace Deskbridge.ViewModels;
@@ -62,6 +64,8 @@ public partial class MainWindowViewModel : ObservableObject
     /// </summary>
     private Action? _showUpdateConfirmation;
 
+    private readonly UiThread _ui = new();
+
     public MainWindowViewModel(
         ConnectionTreeViewModel connectionTree,
         ITabHostManager tabHostManager,
@@ -82,17 +86,26 @@ public partial class MainWindowViewModel : ObservableObject
         _updateService = updateService;
 
         // Phase 5: subscribe to TabHostManager lifecycle events so the ObservableCollection
-        // and status bar stay in sync. All handlers marshal to the UI dispatcher because
-        // IEventBus (WeakReferenceMessenger) delivers on the publisher's thread — usually
-        // the STA UI thread, but defense-in-depth against a future background publisher.
+        // and status bar stay in sync. All handlers go through UiThread, because the bus runs
+        // them on the publisher's thread and the update check publishes from the thread pool.
         _eventBus.Subscribe<TabOpenedEvent>(this, OnTabOpened);
         _eventBus.Subscribe<TabClosedEvent>(this, OnTabClosed);
         _eventBus.Subscribe<TabSwitchedEvent>(this, OnTabSwitched);
         _eventBus.Subscribe<TabStateChangedEvent>(this, OnTabStateChanged);
 
+        _eventBus.Subscribe<ReconnectingEvent>(this, OnReconnecting);
+
+        // The lock screen is also where a password is first chosen, or declined.
+        _eventBus.Subscribe<AppUnlockedEvent>(this, _ => _ui.Run(RefreshPasswordState));
+        _eventBus.Subscribe<PasswordDeclinedEvent>(this, _ => _ui.Run(() =>
+        {
+            ApplyWithoutSaving(() => RequireMasterPassword = false);
+            ConfirmPasswordRequirement();
+        }));
+
         // Phase 7 Plan 07-01 (UPD-03): subscribe to UpdateAvailableEvent so the
         // status bar badge appears when the service publishes an update discovery.
-        _eventBus.Subscribe<UpdateAvailableEvent>(this, e => Dispatch(() =>
+        _eventBus.Subscribe<UpdateAvailableEvent>(this, e => _ui.Run(() =>
         {
             UpdateAvailable = true;
             UpdateVersion = e.Version;
@@ -153,26 +166,46 @@ public partial class MainWindowViewModel : ObservableObject
     partial void OnTextScaleChanged(TextScale value)
     {
         _applyTextScale?.Invoke(value);
-        PersistAppearanceSettings();
+        Persist("appearance", s => s with { Appearance = new AppearanceRecord(TextScale: value) });
     }
 
     /// <summary>
-    /// Phase 14 Plan 14-02 (UX-02): persists appearance settings to settings.json.
-    /// Same async-void fire-and-forget pattern as <see cref="PersistSecuritySettings"/>.
+    /// Saves one part of the settings in the background. The change is worked out from the values
+    /// at the time of the call, and <see cref="IWindowStateService.UpdateAsync"/> keeps two quick
+    /// changes from overwriting each other.
     /// </summary>
-    private async void PersistAppearanceSettings()
+    private async void Persist(string what, Func<AppSettings, AppSettings> change)
     {
-        if (_suppressPersist) return;
-        if (_windowState is null) return;
+        if (IsApplyingSettings || _windowState is null) return;
         try
         {
-            var current = await _windowState.LoadAsync().ConfigureAwait(false);
-            var updated = current with { Appearance = new AppearanceRecord(TextScale: TextScale) };
-            await _windowState.SaveAsync(updated).ConfigureAwait(false);
+            await _windowState.UpdateAsync(change);
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "Failed to persist appearance settings");
+            Log.Warning(ex, "Failed to save the {What} settings", what);
+            ToastStack.Push(
+                "Setting not saved",
+                "The settings file could not be written. The change lasts until you close Deskbridge.",
+                Wpf.Ui.Controls.ControlAppearance.Danger,
+                Wpf.Ui.Controls.SymbolRegular.ErrorCircle24,
+                TimeSpan.FromSeconds(8));
+        }
+    }
+
+    /// <summary>True while values are being put into the settings controls by the app, not by a person.</summary>
+    public bool IsApplyingSettings { get; private set; }
+
+    private void ApplyWithoutSaving(Action apply)
+    {
+        IsApplyingSettings = true;
+        try
+        {
+            apply();
+        }
+        finally
+        {
+            IsApplyingSettings = false;
         }
     }
 
@@ -184,22 +217,8 @@ public partial class MainWindowViewModel : ObservableObject
     public void ApplyAppearanceSettings(AppearanceRecord appearance)
     {
         ArgumentNullException.ThrowIfNull(appearance);
-        _suppressPersist = true;
-        try
-        {
-            TextScale = appearance.TextScale;
-        }
-        finally
-        {
-            _suppressPersist = false;
-        }
+        ApplyWithoutSaving(() => TextScale = appearance.TextScale);
     }
-
-    /// <summary>
-    /// Phase 14 Plan 14-02 (UX-02): snapshot of the current appearance preferences
-    /// for MainWindow.OnClosing persistence. Same pattern as <see cref="CurrentSecuritySettings"/>.
-    /// </summary>
-    public AppearanceRecord CurrentAppearanceSettings => new(TextScale: TextScale);
 
     /// <summary>
     /// Phase 7 Plan 07-01: sets the callback that <see cref="ApplyUpdateAsync"/>
@@ -225,12 +244,34 @@ public partial class MainWindowViewModel : ObservableObject
     // Panel state (per D-04 VS Code toggle pattern)
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsPanelVisible))]
+    [NotifyPropertyChangedFor(nameof(IsPanelShown))]
     [NotifyPropertyChangedFor(nameof(IsConnectionsActive))]
     [NotifyPropertyChangedFor(nameof(IsSearchActive))]
     [NotifyPropertyChangedFor(nameof(IsSettingsActive))]
     public partial PanelMode ActivePanelMode { get; set; } = PanelMode.Connections;
 
     public bool IsPanelVisible => ActivePanelMode != PanelMode.None;
+
+    /// <summary>The side panel is open and not hidden by full screen.</summary>
+    public bool IsPanelShown => IsPanelVisible && !IsFullscreen;
+
+    private const double MinSidebarWidth = 220;
+    private const double MaxSidebarWidth = 480;
+
+    /// <summary>Width of the side panel. Changed by dragging its edge.</summary>
+    public double SidebarWidth
+    {
+        get;
+        set => SetProperty(ref field, double.IsFinite(value) ? Math.Clamp(value, MinSidebarWidth, MaxSidebarWidth) : field);
+    } = WindowStateRecord.Default.SidebarWidth;
+
+    /// <summary>Puts the side panel back as it was when the app was last closed.</summary>
+    public void ApplySidebar(bool open, double width)
+    {
+        SidebarWidth = width;
+        ActivePanelMode = open ? PanelMode.Connections : PanelMode.None;
+    }
+
     public bool IsConnectionsActive => ActivePanelMode == PanelMode.Connections;
     public bool IsSearchActive => ActivePanelMode == PanelMode.Search;
     public bool IsSettingsActive => ActivePanelMode == PanelMode.Settings;
@@ -303,11 +344,12 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private async Task ApplyUpdateAsync()
     {
-        if (_updateService is null || !UpdateAvailable) return;
+        if (_updateService is null || !UpdateAvailable || IsDownloading) return;
+        DownloadProgress = 0;
         IsDownloading = true;
         try
         {
-            var progress = new Progress<int>(p => Dispatch(() => DownloadProgress = p));
+            var progress = new Progress<int>(p => _ui.Run(() => DownloadProgress = p));
             await _updateService.DownloadUpdatesAsync(progress);
             // Show confirmation dialog via the callback wired by MainWindow.xaml.cs
             _showUpdateConfirmation?.Invoke();
@@ -315,6 +357,12 @@ public partial class MainWindowViewModel : ObservableObject
         catch (Exception ex)
         {
             Log.Warning(ex, "Failed to download update");
+            ToastStack.Push(
+                "Update not downloaded",
+                "Check your internet connection and try again.",
+                Wpf.Ui.Controls.ControlAppearance.Danger,
+                Wpf.Ui.Controls.SymbolRegular.ErrorCircle24,
+                TimeSpan.FromSeconds(8));
         }
         finally
         {
@@ -337,6 +385,7 @@ public partial class MainWindowViewModel : ObservableObject
     /// fullscreen which is owned by <c>AxHost</c> in Phase 4.
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPanelShown))]
     public partial bool IsFullscreen { get; set; }
 
     // Commands
@@ -415,19 +464,9 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private Task OpenCommandPalette() => Task.CompletedTask;
 
-    /// <summary>
-    /// Plan 06-03 CMD-04 Ctrl+T: quick connect.
-    /// v1 reuses <c>ConnectionTreeViewModel.NewConnectionCommand</c> — a dedicated
-    /// quick-connect dialog is deferred (not in Phase 6 scope).
-    /// </summary>
+    /// <summary>Plan 06-03 CMD-04 Ctrl+T: see <see cref="ConnectionTreeViewModel.QuickConnectCommand"/>.</summary>
     [RelayCommand]
-    private async Task QuickConnect()
-    {
-        if (ConnectionTree.NewConnectionCommand.CanExecute(null))
-        {
-            await ConnectionTree.NewConnectionCommand.ExecuteAsync(null);
-        }
-    }
+    private Task QuickConnect() => ConnectionTree.QuickConnectCommand.ExecuteAsync(null);
 
     /// <summary>
     /// Plan 06-03 palette "Disconnect All" command: delegates to
@@ -464,7 +503,14 @@ public partial class MainWindowViewModel : ObservableObject
     public partial bool IsMasterPasswordConfigured { get; set; }
 
     /// <summary>Label for the change button: "Change Password" or "Change PIN".</summary>
-    public string ChangePasswordLabel => _masterPassword?.GetAuthMode() == "pin" ? "Change PIN" : "Change Password";
+    public string ChangePasswordLabel => _masterPassword?.GetAuthMode() == "pin" ? "Change PIN" : "Change password";
+
+    /// <summary>Call after the password was set, changed or removed.</summary>
+    public void RefreshPasswordState()
+    {
+        IsMasterPasswordConfigured = _masterPassword?.IsMasterPasswordSet() ?? false;
+        OnPropertyChanged(nameof(ChangePasswordLabel));
+    }
 
     /// <summary>
     /// Phase 6.1: no-op placeholder command. The actual dialog open lives in
@@ -489,7 +535,23 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>Controls whether auto-lock controls are enabled in the Settings panel.</summary>
     public bool IsLockControlsEnabled => RequireMasterPassword;
 
-    partial void OnRequireMasterPasswordChanged(bool value) => PersistSecuritySettings();
+    /// <summary>
+    /// The value in force. The switch can differ from it for as long as the question for the
+    /// current password is open, and must not be saved or acted on until that was answered.
+    /// </summary>
+    private bool _requirePasswordInForce = true;
+
+    /// <summary>The switch was moved and that is final: save it and apply it.</summary>
+    public void ConfirmPasswordRequirement()
+    {
+        _requirePasswordInForce = RequireMasterPassword;
+        RefreshPasswordState();
+        SecurityChanged();
+    }
+
+    /// <summary>The password was not given: put the switch back.</summary>
+    public void RevertPasswordRequirement() =>
+        ApplyWithoutSaving(() => RequireMasterPassword = _requirePasswordInForce);
 
     /// <summary>
     /// Plan 06-04 SEC-03: auto-lock idle timeout in minutes. Two-way bound to
@@ -505,6 +567,10 @@ public partial class MainWindowViewModel : ObservableObject
     /// </summary>
     [ObservableProperty]
     public partial bool LockOnMinimise { get; set; }
+
+    /// <summary>When true, working inside a remote session also keeps the app unlocked.</summary>
+    [ObservableProperty]
+    public partial bool CountSessionActivity { get; set; }
 
     /// <summary>
     /// Plan 06-04 SEC-04 / D-18 Ctrl+L. Publishes <see cref="AppLockedEvent"/>
@@ -528,35 +594,36 @@ public partial class MainWindowViewModel : ObservableObject
     public void ApplySecuritySettings(SecuritySettingsRecord security)
     {
         ArgumentNullException.ThrowIfNull(security);
-        _suppressPersist = true;
-        try
+        ApplyWithoutSaving(() =>
         {
             AutoLockTimeoutMinutes = security.AutoLockTimeoutMinutes;
             LockOnMinimise = security.LockOnMinimise;
+            CountSessionActivity = security.CountSessionActivity;
             RequireMasterPassword = security.RequireMasterPassword;
-            IsMasterPasswordConfigured = _masterPassword?.IsMasterPasswordSet() ?? false;
-        }
-        finally
-        {
-            _suppressPersist = false;
-        }
+            _requirePasswordInForce = security.RequireMasterPassword;
+            RefreshPasswordState();
+        });
     }
 
-    /// <summary>Snapshot of the current security preferences for MainWindow.OnClosing persistence.</summary>
-    public SecuritySettingsRecord CurrentSecuritySettings =>
-        new(AutoLockTimeoutMinutes: AutoLockTimeoutMinutes, LockOnMinimise: LockOnMinimise, RequireMasterPassword: RequireMasterPassword);
+    /// <summary>The security settings in force.</summary>
+    public SecuritySettingsRecord CurrentSecuritySettings => new(
+        AutoLockTimeoutMinutes: AutoLockTimeoutMinutes,
+        LockOnMinimise: LockOnMinimise,
+        RequireMasterPassword: _requirePasswordInForce,
+        CountSessionActivity: CountSessionActivity);
 
-    // --- settings persistence ---
+    partial void OnAutoLockTimeoutMinutesChanged(int value) => SecurityChanged();
+    partial void OnLockOnMinimiseChanged(bool value) => SecurityChanged();
+    partial void OnCountSessionActivityChanged(bool value) => SecurityChanged();
 
-    /// <summary>
-    /// Guards against a round-trip persist when <see cref="ApplySecuritySettings"/>
-    /// initialises the bindings from disk. Settings panel user edits still flow
-    /// through <see cref="PersistSecuritySettings"/>.
-    /// </summary>
-    private bool _suppressPersist;
-
-    partial void OnAutoLockTimeoutMinutesChanged(int value) => PersistSecuritySettings();
-    partial void OnLockOnMinimiseChanged(bool value) => PersistSecuritySettings();
+    /// <summary>Saves the security settings and tells the lock services, which apply them at once.</summary>
+    private void SecurityChanged()
+    {
+        if (IsApplyingSettings) return;
+        var security = CurrentSecuritySettings;
+        Persist("security", s => s with { Security = security });
+        _eventBus.Publish(new SecuritySettingsChangedEvent(security));
+    }
 
     // ----------------------------------------------------------- Phase 18 Plan 18-03: Bulk Operations settings
 
@@ -581,117 +648,44 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     public partial bool CleanUpOnUninstall { get; set; }
 
-    partial void OnConfirmBeforeBulkOperationsChanged(bool value) => PersistBulkOperationsSettings();
-    partial void OnGdiWarningThresholdChanged(int value) => PersistBulkOperationsSettings();
-    partial void OnCleanUpOnUninstallChanged(bool value) => PersistUninstallSettings();
+    partial void OnConfirmBeforeBulkOperationsChanged(bool value) => BulkOperationsChanged();
+    partial void OnGdiWarningThresholdChanged(int value) => BulkOperationsChanged();
+    partial void OnCleanUpOnUninstallChanged(bool value) =>
+        Persist("uninstall", s => s with { Uninstall = new UninstallRecord(CleanUpOnUninstall: value) });
 
-    /// <summary>
-    /// Phase 18 (D-11): persists bulk operations settings to settings.json.
-    /// Same async-void fire-and-forget pattern as <see cref="PersistSecuritySettings"/>.
-    /// </summary>
-    private async void PersistBulkOperationsSettings()
+    private void BulkOperationsChanged()
     {
-        if (_suppressPersist) return;
-        if (_windowState is null) return;
-        try
-        {
-            var current = await _windowState.LoadAsync().ConfigureAwait(false);
-            var updated = current with { BulkOperations = CurrentBulkOperationsSettings };
-            await _windowState.SaveAsync(updated).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Failed to persist bulk operations settings");
-        }
+        if (IsApplyingSettings) return;
+        var bulk = new BulkOperationsRecord(
+            ConfirmBeforeBulkOperations: ConfirmBeforeBulkOperations,
+            GdiWarningThreshold: GdiWarningThreshold);
+        Persist("session", s => s with { BulkOperations = bulk });
+        _eventBus.Publish(new BulkOperationsSettingsChangedEvent(bulk));
     }
 
-    /// <summary>
-    /// Phase 18 (D-11): persists uninstall settings to settings.json.
-    /// Same async-void fire-and-forget pattern as <see cref="PersistSecuritySettings"/>.
-    /// </summary>
-    private async void PersistUninstallSettings()
-    {
-        if (_suppressPersist) return;
-        if (_windowState is null) return;
-        try
-        {
-            var current = await _windowState.LoadAsync().ConfigureAwait(false);
-            var updated = current with { Uninstall = CurrentUninstallSettings };
-            await _windowState.SaveAsync(updated).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Failed to persist uninstall settings");
-        }
-    }
-
-    /// <summary>
-    /// Phase 18: applies loaded bulk operations settings to the VM without
-    /// triggering persistence (same suppress pattern as <see cref="ApplySecuritySettings"/>).
-    /// Called from MainWindow.OnSourceInitialized.
-    /// </summary>
+    /// <summary>Phase 18: puts loaded bulk operation settings into the controls, without saving.</summary>
     public void ApplyBulkOperationsSettings(BulkOperationsRecord bulk)
     {
         ArgumentNullException.ThrowIfNull(bulk);
-        _suppressPersist = true;
-        try
+        ApplyWithoutSaving(() =>
         {
             ConfirmBeforeBulkOperations = bulk.ConfirmBeforeBulkOperations;
             GdiWarningThreshold = bulk.GdiWarningThreshold;
-        }
-        finally
-        {
-            _suppressPersist = false;
-        }
+        });
     }
 
-    /// <summary>
-    /// Phase 18: applies loaded uninstall settings to the VM without
-    /// triggering persistence. Called from MainWindow.OnSourceInitialized.
-    /// </summary>
+    /// <summary>Phase 18: puts the loaded uninstall setting into its control, without saving.</summary>
     public void ApplyUninstallSettings(UninstallRecord uninstall)
     {
         ArgumentNullException.ThrowIfNull(uninstall);
-        _suppressPersist = true;
-        try
-        {
-            CleanUpOnUninstall = uninstall.CleanUpOnUninstall;
-        }
-        finally
-        {
-            _suppressPersist = false;
-        }
-    }
-
-    /// <summary>Snapshot of the current bulk operations preferences for MainWindow.OnClosing persistence.</summary>
-    public BulkOperationsRecord CurrentBulkOperationsSettings =>
-        new(ConfirmBeforeBulkOperations: ConfirmBeforeBulkOperations, GdiWarningThreshold: GdiWarningThreshold);
-
-    /// <summary>Snapshot of the current uninstall preferences for MainWindow.OnClosing persistence.</summary>
-    public UninstallRecord CurrentUninstallSettings =>
-        new(CleanUpOnUninstall: CleanUpOnUninstall);
-
-    private async void PersistSecuritySettings()
-    {
-        if (_suppressPersist) return;
-        if (_windowState is null) return;
-        try
-        {
-            var current = await _windowState.LoadAsync().ConfigureAwait(false);
-            var updated = current with { Security = CurrentSecuritySettings };
-            await _windowState.SaveAsync(updated).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Failed to persist security settings");
-        }
+        ApplyWithoutSaving(() => CleanUpOnUninstall = uninstall.CleanUpOnUninstall);
     }
 
     // ---------------------------------------------------------------- event handlers
 
     private void OnTabOpened(TabOpenedEvent evt)
     {
-        Dispatch(() =>
+        _ui.Run(() =>
         {
             // Hotfix (2026-04-14): read the ConnectionModel off the event payload
             // directly (carried from TabHostManager._connections, guaranteed non-null
@@ -716,7 +710,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void OnTabClosed(TabClosedEvent evt)
     {
-        Dispatch(() =>
+        _ui.Run(() =>
         {
             // Hotfix (2026-04-14): remove ALL tabs with matching ConnectionId, not just
             // the first one. Defense-in-depth against phantom duplicates that can
@@ -737,7 +731,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void OnTabSwitched(TabSwitchedEvent evt)
     {
-        Dispatch(() =>
+        _ui.Run(() =>
         {
             if (ActiveTab is not null) ActiveTab.IsActive = false;
             ActiveTab = evt.ActiveId == Guid.Empty
@@ -766,29 +760,47 @@ public partial class MainWindowViewModel : ObservableObject
     private void UpdateActiveTabResolution()
     {
         if (ActiveTab is null) return;
-        var host = _tabHostManager.GetHost(ActiveTab.ConnectionId);
-        (int w, int h) = (0, 0);
-        if (host is Deskbridge.Protocols.Rdp.RdpHostControl rdp)
-        {
-            try { (w, h) = rdp.GetSessionResolution(); }
-            catch { (w, h) = (0, 0); }
-        }
-        if (w == 0 || h == 0)
-        {
-            var model = _connectionStore.GetById(ActiveTab.ConnectionId);
-            w = model?.DisplaySettings?.Width ?? 0;
-            h = model?.DisplaySettings?.Height ?? 0;
-        }
+        var (w, h) = ResolutionOf(ActiveTab.ConnectionId);
         ActiveTab.Resolution = (w > 0 && h > 0) ? (w, h) : null;
+    }
+
+    /// <summary>The size of the remote desktop: of the live session, else as set on the connection, else (0, 0).</summary>
+    private (int Width, int Height) ResolutionOf(Guid connectionId)
+    {
+        if (_tabHostManager.GetHost(connectionId) is ISessionView view)
+        {
+            try
+            {
+                if (view.GetSessionResolution() is { Width: > 0, Height: > 0 } live) return live;
+            }
+            catch (Exception ex)
+            {
+                // Expected while a session is closing (type + HResult only, T-04-EXC).
+                Serilog.Log.Debug("Session size unknown: {ExceptionType} HResult={HResult:X8}", ex.GetType().Name, ex.HResult);
+            }
+        }
+        var display = _connectionStore.GetById(connectionId)?.DisplaySettings;
+        return (display?.Width ?? 0, display?.Height ?? 0);
     }
 
     private void OnTabStateChanged(TabStateChangedEvent evt)
     {
-        Dispatch(() =>
+        _ui.Run(() =>
         {
             var tab = Tabs.FirstOrDefault(t => t.ConnectionId == evt.ConnectionId);
             if (tab is null) return;
             tab.State = evt.State;
+            if (ActiveTab == tab) UpdateStatusBarFromActiveTab();
+        });
+    }
+
+    private void OnReconnecting(ReconnectingEvent evt)
+    {
+        _ui.Run(() =>
+        {
+            var tab = Tabs.FirstOrDefault(t => t.ConnectionId == evt.Connection.Id);
+            if (tab is null) return;
+            tab.ReconnectAttempt = evt.Attempt;
             if (ActiveTab == tab) UpdateStatusBarFromActiveTab();
         });
     }
@@ -807,64 +819,23 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var model = _connectionStore.GetById(ActiveTab.ConnectionId);
-        if (model is null)
-        {
-            StatusText = "Ready";
-            StatusSecondary = string.Empty;
-            return;
-        }
-
-        // Read live resolution from the RDP host; fall back to ConnectionModel.DisplaySettings
-        // when the session is still in Connecting state (DesktopWidth/Height are 0 before
-        // OnLoginComplete). If both are missing, render em-dash.
-        var host = _tabHostManager.GetHost(ActiveTab.ConnectionId);
-        (int w, int h) = (0, 0);
-        if (host is Deskbridge.Protocols.Rdp.RdpHostControl rdp)
-        {
-            try { (w, h) = rdp.GetSessionResolution(); }
-            catch { (w, h) = (0, 0); }
-        }
-        if (w == 0 || h == 0)
-        {
-            w = model.DisplaySettings?.Width ?? 0;
-            h = model.DisplaySettings?.Height ?? 0;
-        }
+        // The tab knows its host name, also for a Quick Connect that is not in the list.
+        var (w, h) = ResolutionOf(ActiveTab.ConnectionId);
 
         var stateSuffix = ActiveTab.State switch
         {
             TabState.Connecting => "Connecting\u2026",              // U+2026 ellipsis
             TabState.Connected => "Connected",
-            TabState.Reconnecting => "Reconnecting attempt \u2014/20",  // em-dash until Plan 03 plumbs attempt N
+            TabState.Reconnecting when ActiveTab.ReconnectAttempt > 0 =>
+                $"Reconnecting, attempt {ActiveTab.ReconnectAttempt} of 20",
+            TabState.Reconnecting => "Reconnecting\u2026",
             TabState.Error => "Disconnected",
             _ => string.Empty,
         };
-        StatusText = $"{model.Hostname} \u00B7 {stateSuffix}";    // U+00B7 middle-dot
+        StatusText = $"{ActiveTab.Hostname} \u00B7 {stateSuffix}";    // U+00B7 middle-dot
 
         StatusSecondary = (w > 0 && h > 0)
             ? $"{w} \u00D7 {h}"                                     // U+00D7 multiplication sign
             : "\u2014";                                             // U+2014 em-dash placeholder
-    }
-
-    /// <summary>
-    /// Marshal an action to the current thread's dispatcher when one is pumped on a
-    /// different thread. In unit tests (no Application) and in the STA UI case where
-    /// Publish already happens on the UI dispatcher, runs synchronously. The MVVM
-    /// messenger (WeakReferenceMessenger) delivers on the publisher's thread, which
-    /// is almost always the UI thread for our events — this is defense in depth for
-    /// a future background publisher.
-    /// </summary>
-    private static void Dispatch(Action action)
-    {
-        var dispatcher = System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread);
-        if (dispatcher is not null && dispatcher.CheckAccess())
-        {
-            action();
-            return;
-        }
-        // No dispatcher on this thread, or not on the right thread — run synchronously.
-        // If this turns out to cross threads in a real app, the VM state updates will
-        // surface as cross-thread WPF binding exceptions and we'll address at that point.
-        action();
     }
 }

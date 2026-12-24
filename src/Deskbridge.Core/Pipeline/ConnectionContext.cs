@@ -23,4 +23,10 @@ public class ConnectionContext
 
     [JsonIgnore]
     public CancellationToken CancellationToken { get; set; }
+
+    /// <summary>True when this run restores an open tab rather than opening a new one.</summary>
+    public bool IsReconnect { get; init; }
+
+    /// <summary>False for background retries, which must not interrupt the person with a prompt.</summary>
+    public bool AllowPrompt { get; init; } = true;
 }

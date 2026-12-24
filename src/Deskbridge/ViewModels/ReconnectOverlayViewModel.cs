@@ -1,3 +1,5 @@
+using Deskbridge.Core.Services;
+
 namespace Deskbridge.ViewModels;
 
 /// <summary>
@@ -9,7 +11,11 @@ namespace Deskbridge.ViewModels;
 /// </summary>
 public enum ReconnectMode
 {
+    /// <summary>Waiting for the next automatic attempt.</summary>
     Auto,
+    /// <summary>An attempt is running.</summary>
+    Connecting,
+    /// <summary>Nothing happens until the person chooses Reconnect or Close.</summary>
     Manual,
 }
 
@@ -28,6 +34,7 @@ public partial class ReconnectOverlayViewModel : ObservableObject
 {
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AttemptText))]
+    [NotifyPropertyChangedFor(nameof(IsBusy))]
     public partial ReconnectMode Mode { get; set; } = ReconnectMode.Auto;
 
     [ObservableProperty]
@@ -44,14 +51,28 @@ public partial class ReconnectOverlayViewModel : ObservableObject
     [ObservableProperty]
     public partial string ConnectionName { get; set; } = "";
 
+    /// <summary>One sentence on why the session ended, or null when all we know is that it did.</summary>
+    [ObservableProperty]
+    public partial string? Reason { get; set; }
+
+    /// <summary>What happens next, beside the spinner.</summary>
+    [ObservableProperty]
+    public partial string Progress { get; set; } = "Connecting…";
+
+    /// <summary>True while we are still trying, so there is something to cancel.</summary>
+    public bool IsBusy => Mode != ReconnectMode.Manual;
+
     /// <summary>
     /// Combined display text. In <see cref="ReconnectMode.Auto"/> it includes the
     /// attempt counter; in <see cref="ReconnectMode.Manual"/> it collapses to the
     /// <see cref="Message"/> field ("Connection lost" after cap / auth skip).
     /// </summary>
-    public string AttemptText => Mode == ReconnectMode.Auto
-        ? $"Reconnecting… attempt {Attempt}"
-        : Message;
+    public string AttemptText => Mode switch
+    {
+        ReconnectMode.Manual => Message,
+        _ when Attempt > 0 => $"Reconnecting… attempt {Attempt} of {RdpReconnectCoordinator.MaxAttempts}",
+        _ => "Reconnecting…",
+    };
 
     // --- Wiring hooks the MainWindow bridge subscribes to ---
     // Using EventHandler? (not EventHandler<T>) matches the plan shape exactly.
@@ -73,10 +94,21 @@ public partial class ReconnectOverlayViewModel : ObservableObject
     /// D-05 cap + D-06 auth-skip entry point. Flips the overlay into the
     /// "Connection lost — Reconnect / Close" manual state.
     /// </summary>
-    public void SwitchToManual()
+    public void SwitchToManual(string? reason = null)
     {
         Message = "Connection lost";
+        Reason = reason;
         Mode = ReconnectMode.Manual;
+    }
+
+    /// <summary>An attempt started, either by itself or because the person pressed Reconnect.</summary>
+    public void SwitchToConnecting()
+    {
+        // From the manual state this is a new try, not one of the counted ones.
+        if (Mode == ReconnectMode.Manual) Attempt = 0;
+        Reason = null;
+        Progress = "Connecting…";
+        Mode = ReconnectMode.Connecting;
     }
 
     /// <summary>
@@ -87,5 +119,9 @@ public partial class ReconnectOverlayViewModel : ObservableObject
     {
         Attempt = attempt;
         Delay = delay;
+        Reason = null;
+        var seconds = (int)Math.Ceiling(delay.TotalSeconds);
+        Progress = seconds <= 1 ? "Next try in 1 second" : $"Next try in {seconds} seconds";
+        Mode = ReconnectMode.Auto;
     }
 }

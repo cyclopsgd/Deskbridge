@@ -10,7 +10,8 @@
         <!-- Standard WPF TextBox (not ui:TextBox) to avoid WPF-UI template overhead
              on tiny single-char cells. Pitfall 8a does NOT apply to stock TextBox. -->
         <Style x:Key="PinCellStyle" TargetType="TextBox">
-            <Setter Property="Width" Value="44" />
+            <!-- Six cells are 276 wide. The narrowest place they are used is 290. -->
+            <Setter Property="Width" Value="40" />
             <Setter Property="Height" Value="44" />
             <Setter Property="MaxLength" Value="1" />
             <Setter Property="TextAlignment" Value="Center" />
@@ -21,7 +22,7 @@
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
-            <Setter Property="Margin" Value="4,0" />
+            <Setter Property="Margin" Value="3,0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">

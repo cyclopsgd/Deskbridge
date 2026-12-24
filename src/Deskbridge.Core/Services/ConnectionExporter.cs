@@ -143,8 +143,10 @@ public static class ConnectionExporter
         var groupLookup = groups.ToDictionary(g => g.Id);
         var segments = new List<string>();
         var currentId = groupId;
+        var visited = new HashSet<Guid>();  // groups can contain each other in a damaged file
 
-        while (currentId is not null && groupLookup.TryGetValue(currentId.Value, out var group))
+        while (currentId is not null && visited.Add(currentId.Value)
+            && groupLookup.TryGetValue(currentId.Value, out var group))
         {
             segments.Add(group.Name);
             currentId = group.ParentGroupId;
@@ -154,8 +156,13 @@ public static class ConnectionExporter
         return string.Join("/", segments);
     }
 
-    private static string CsvEscape(string value) =>
-        value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r')
+    private static string CsvEscape(string value)
+    {
+        // Excel runs a cell that starts like a formula, and names can come from somebody else's
+        // import file. The apostrophe makes it text.
+        if (value.Length > 0 && value[0] is '=' or '+' or '-' or '@' or '\t' or '\r') value = "'" + value;
+        return value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r')
             ? $"\"{value.Replace("\"", "\"\"")}\""
             : value;
+    }
 }

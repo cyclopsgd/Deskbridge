@@ -136,46 +136,40 @@ public sealed class WindowsCredentialService : ICredentialService
     public bool HasGroupCredentials(Guid groupId) => GetForGroup(groupId) is not null;
 
     /// <summary>
-    /// One-time migration: moves credentials from legacy TERMSRV/{hostname} targets
-    /// to DESKBRIDGE/CONN/{connectionId} targets. Idempotent -- skips connections
-    /// that already have credentials under the new target. Called once at startup.
+    /// Early versions of Deskbridge kept passwords under TERMSRV/{hostname}. This copies them for
+    /// the connections that say they have a password of their own and don't. Windows' own Remote
+    /// Desktop app uses the same names, so an entry may be that app's: the originals stay, and the
+    /// caller runs this only once per installation.
     /// </summary>
-    public void MigrateFromTermsrv(IConnectionStore connectionStore)
+    /// <returns>How many logins were copied.</returns>
+    public int CopyLegacyLogins(IConnectionStore connectionStore)
     {
+        var copied = 0;
         foreach (var connection in connectionStore.GetAll())
         {
+            if (connection.CredentialMode != CredentialMode.Own) continue;
             try
             {
-                // Skip if new target already has credentials
-                var newTarget = BuildConnectionTarget(connection.Id);
-                if (CredentialManager.GetCredentials(newTarget, CredentialType.Generic) is not null)
+                var target = BuildConnectionTarget(connection.Id);
+                if (CredentialManager.GetCredentials(target, CredentialType.Generic) is not null)
                     continue;
 
-                // Try to read from old TERMSRV/{hostname} target.
                 // Try DomainPassword first (canonical for TERMSRV/*), then Generic (legacy).
-                var oldTarget = BuildLegacyTarget(connection.Hostname);
-                var oldCred = CredentialManager.GetCredentials(oldTarget, CredentialType.Windows)
-                           ?? CredentialManager.GetCredentials(oldTarget, CredentialType.Generic);
+                var legacyTarget = BuildLegacyTarget(connection.Hostname);
+                var legacy = CredentialManager.GetCredentials(legacyTarget, CredentialType.Windows)
+                          ?? CredentialManager.GetCredentials(legacyTarget, CredentialType.Generic);
+                if (legacy is null || string.IsNullOrEmpty(legacy.Password)) continue;
 
-                if (oldCred is null)
-                    continue;
-
-                // Write to new target
-                CredentialManager.SaveCredentials(newTarget, oldCred, CredentialType.Generic);
-                Log.Information("Migrated credentials for {ConnectionName} from {OldTarget} to {NewTarget}",
-                    connection.Name, oldTarget, newTarget);
-
-                // Clean up old entries (both types, swallow failures)
-                try { CredentialManager.RemoveCredentials(oldTarget, CredentialType.Windows); } catch { }
-                try { CredentialManager.RemoveCredentials(oldTarget, CredentialType.Generic); } catch { }
+                CredentialManager.SaveCredentials(target, legacy, CredentialType.Generic);
+                copied++;
+                Log.Information("Copied the login of {ConnectionId} from {LegacyTarget}", connection.Id, legacyTarget);
             }
             catch (Exception ex)
             {
-                Log.Warning(ex, "Failed to migrate credentials for connection {ConnectionName} ({ConnectionId})",
-                    connection.Name, connection.Id);
-                // Continue with next connection -- partial migration is fine
+                Log.Warning(ex, "Failed to copy the legacy login of connection {ConnectionId}", connection.Id);
             }
         }
+        return copied;
     }
 
     /// <summary>
@@ -248,7 +242,7 @@ public sealed class WindowsCredentialService : ICredentialService
     /// <summary>
     /// Builds the legacy TERMSRV target used before the Credential Guard fix.
     /// Format: TERMSRV/{hostname}
-    /// Used only by <see cref="MigrateFromTermsrv"/> to locate old entries.
+    /// Used only by <see cref="CopyLegacyLogins"/> to locate old entries.
     /// </summary>
     internal static string BuildLegacyTarget(string hostname) =>
         $"TERMSRV/{hostname}";

@@ -5,35 +5,44 @@
     xmlns:models="clr-namespace:Deskbridge.Models"
     xmlns:behaviors="clr-namespace:Deskbridge.Behaviors"
     xmlns:controls="clr-namespace:Deskbridge.Controls"
+    xmlns:views="clr-namespace:Deskbridge.Views"
     Title="{Binding Title}"
     Icon="Assets/app.ico"
     Width="1100" Height="700"
+    MinWidth="640" MinHeight="420"
     ExtendsContentIntoTitleBar="True"
     WindowBackdropType="Mica"
     WindowCornerPreference="Round"
     WindowStartupLocation="CenterScreen">
 
-    <!-- Keyboard shortcuts -->
-    <ui:FluentWindow.InputBindings>
-        <KeyBinding Gesture="Ctrl+W" Command="{Binding CloseTabCommand}" CommandParameter="{Binding ActiveTab}" />
-        <KeyBinding Gesture="Ctrl+N" Command="{Binding ConnectionTree.NewConnectionCommand}" />
-        <!-- NOTE: Ctrl+Tab and Ctrl+Shift+Tab cannot be reliably bound via XAML KeyBinding
-             (WPF intercepts them for tab navigation). These will be wired in Phase 5
-             via code-behind PreviewKeyDown handling when tabs are functional. -->
-    </ui:FluentWindow.InputBindings>
+    <!-- All keyboard shortcuts live in KeyboardShortcutRouter, called from OnPreviewKeyDown. A
+         KeyBinding here would run without asking whether the app is locked. -->
 
+    <!-- Two layers over the whole window: the shell with its dialogs, and the lock screen on top.
+         The title bar sits outside both, so the window can still be moved, minimised and closed
+         while the app is locked. -->
     <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />  <!-- Title bar (TitleBarHeight), gone in full screen -->
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar x:Name="AppTitleBar" Grid.Row="0" Title="Deskbridge"
+                     Height="{StaticResource TitleBarHeight}"
+                     Visibility="{Binding IsFullscreen, Converter={StaticResource InverseBoolToVisibility}}" />
+
+    <Grid x:Name="ShellRoot" Grid.Row="0" Grid.RowSpan="2">
         <!-- Audit U10: chrome sizes come from SpacingResources tokens; rows that
              hold a fixed-height element are Auto so the element is the single
              authority for its height. -->
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />  <!-- Row 0: TitleBar (TitleBarHeight) -->
+            <RowDefinition Height="Auto" />  <!-- Row 0: room for the title bar; dialogs cover it -->
             <RowDefinition Height="*" />     <!-- Row 1: Main content area -->
             <RowDefinition Height="Auto" />  <!-- Row 2: Status bar (StatusBarHeight) -->
         </Grid.RowDefinitions>
 
-        <!-- Title Bar -->
-        <ui:TitleBar Grid.Row="0" Title="Deskbridge" Height="{StaticResource TitleBarHeight}" />
+        <Border Grid.Row="0" Height="{StaticResource TitleBarHeight}" IsHitTestVisible="False"
+                Visibility="{Binding IsFullscreen, Converter={StaticResource InverseBoolToVisibility}}" />
 
         <!-- Main content area -->
         <Grid Grid.Row="1">
@@ -46,6 +55,7 @@
             <!-- Icon Rail (Column 0) -->
             <Border Grid.Column="0"
                 Width="{StaticResource IconRailWidth}"
+                Visibility="{Binding IsFullscreen, Converter={StaticResource InverseBoolToVisibility}}"
                 Background="{DynamicResource DeskbridgePanelBackgroundBrush}"
                 BorderBrush="{StaticResource PanelEdgeGradientVertical}"
                 BorderThickness="0,0,1,0">
@@ -160,8 +170,8 @@
 
             <!-- Slide-out Panel (Column 1) -->
             <Border Grid.Column="1"
-                Width="{StaticResource PanelWidth}"
-                Visibility="{Binding IsPanelVisible, Converter={StaticResource BoolToVisibility}}"
+                Width="{Binding SidebarWidth}"
+                Visibility="{Binding IsPanelShown, Converter={StaticResource BoolToVisibility}}"
                 Background="{DynamicResource DeskbridgePanelBackgroundBrush}"
                 BorderBrush="{StaticResource PanelEdgeGradientVertical}"
                 BorderThickness="0,0,1,0">
@@ -252,27 +262,42 @@
                             <Border Style="{StaticResource CardContainerStyle}">
                                 <StackPanel>
                                     <!-- Require Password/PIN toggle -->
-                                    <TextBlock Text="Require password/PIN"
-                                               Style="{StaticResource BodyStyle}"
-                                               TextWrapping="Wrap" />
-                                    <ui:ToggleSwitch IsChecked="{Binding RequireMasterPassword}"
-                                                     Margin="0,4,0,12" />
+                                    <DockPanel Margin="{StaticResource FormFieldSpacing}">
+                                        <ui:ToggleSwitch DockPanel.Dock="Right" Style="{StaticResource SettingToggleStyle}"
+                                                         IsChecked="{Binding RequireMasterPassword}"
+                                                         AutomationProperties.Name="Require password or PIN" />
+                                        <TextBlock Text="Require password or PIN" Style="{StaticResource SettingLabelStyle}" />
+                                    </DockPanel>
 
                                     <!-- Separator -->
                                     <Border Style="{StaticResource SeparatorStyle}" />
 
                                     <!-- Auto-lock controls greyed out when password disabled -->
                                     <StackPanel IsEnabled="{Binding IsLockControlsEnabled}">
-                                        <TextBlock Text="Auto-lock timeout"
-                                                   Style="{StaticResource FieldLabelStyle}" />
+                                        <TextBlock Text="Lock after this many idle minutes"
+                                                   Style="{StaticResource FieldLabelStyle}"
+                                                   TextWrapping="Wrap" />
                                         <ui:NumberBox Minimum="1" Maximum="1440"
+                                                      MaxDecimalPlaces="0"
+                                                      AutomationProperties.Name="Idle minutes before locking"
                                                       Value="{Binding AutoLockTimeoutMinutes, UpdateSourceTrigger=LostFocus}"
                                                       Margin="{StaticResource FormFieldSpacing}" />
-                                        <TextBlock Text="Lock on minimise"
-                                                   Style="{StaticResource BodyStyle}"
-                                                   TextWrapping="Wrap" />
-                                        <ui:ToggleSwitch IsChecked="{Binding LockOnMinimise}"
-                                                         Margin="0,4,0,12" />
+                                        <DockPanel Margin="{StaticResource FormFieldSpacing}">
+                                            <ui:ToggleSwitch DockPanel.Dock="Right" Style="{StaticResource SettingToggleStyle}"
+                                                             IsChecked="{Binding LockOnMinimise}"
+                                                             AutomationProperties.Name="Lock on minimise" />
+                                            <TextBlock Text="Lock on minimise" Style="{StaticResource SettingLabelStyle}" />
+                                        </DockPanel>
+                                        <DockPanel Margin="0,0,0,4">
+                                            <ui:ToggleSwitch DockPanel.Dock="Right" Style="{StaticResource SettingToggleStyle}"
+                                                             IsChecked="{Binding CountSessionActivity}"
+                                                             AutomationProperties.Name="Stay unlocked while I work in a session" />
+                                            <TextBlock Text="Stay unlocked while I work in a session" Style="{StaticResource SettingLabelStyle}" />
+                                        </DockPanel>
+                                        <TextBlock Text="Off: only the mouse and keyboard in Deskbridge itself count, so it can lock while you type in a remote desktop."
+                                                   Style="{StaticResource HintStyle}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="{StaticResource FormFieldSpacing}" />
 
                                         <!-- Separator -->
                                         <Border Style="{StaticResource SeparatorStyle}" />
@@ -293,11 +318,12 @@
                                        Margin="{StaticResource SectionLabelMarginBetween}" />
                             <Border Style="{StaticResource CardContainerStyle}">
                                 <StackPanel>
-                                    <TextBlock Text="Confirm before bulk operations"
-                                               Style="{StaticResource BodyStyle}"
-                                               TextWrapping="Wrap" />
-                                    <ui:ToggleSwitch IsChecked="{Binding ConfirmBeforeBulkOperations}"
-                                                     Margin="0,4,0,12" />
+                                    <DockPanel Margin="{StaticResource FormFieldSpacing}">
+                                        <ui:ToggleSwitch DockPanel.Dock="Right" Style="{StaticResource SettingToggleStyle}"
+                                                         IsChecked="{Binding ConfirmBeforeBulkOperations}"
+                                                         AutomationProperties.Name="Confirm before opening many sessions" />
+                                        <TextBlock Text="Confirm before opening many sessions" Style="{StaticResource SettingLabelStyle}" />
+                                    </DockPanel>
 
                                     <!-- Separator -->
                                     <Border Style="{StaticResource SeparatorStyle}" />
@@ -344,12 +370,13 @@
                                        Margin="{StaticResource SectionLabelMarginBetween}" />
                             <Border Style="{StaticResource CardContainerStyle}">
                                 <StackPanel>
-                                    <TextBlock Text="Clean up application data on uninstall"
-                                               Style="{StaticResource BodyStyle}"
-                                               TextWrapping="Wrap" />
-                                    <ui:ToggleSwitch IsChecked="{Binding CleanUpOnUninstall}"
-                                                     Margin="0,4,0,4" />
-                                    <TextBlock Text="Removes connections, credentials, logs, and settings from %AppData% during uninstall."
+                                    <DockPanel Margin="0,0,0,8">
+                                        <ui:ToggleSwitch DockPanel.Dock="Right" Style="{StaticResource SettingToggleStyle}"
+                                                         IsChecked="{Binding CleanUpOnUninstall}"
+                                                         AutomationProperties.Name="Delete my data when uninstalling" />
+                                        <TextBlock Text="Delete my data when uninstalling" Style="{StaticResource SettingLabelStyle}" />
+                                    </DockPanel>
+                                    <TextBlock Text="Off: connections and settings stay for a later install. On: uninstalling deletes connections, settings and logs. Passwords saved in Windows Credential Manager are kept either way."
                                                Style="{StaticResource HintStyle}"
                                                TextWrapping="Wrap" />
                                 </StackPanel>
@@ -359,6 +386,27 @@
                     </Grid>
                 </DockPanel>
             </Border>
+
+            <!-- Drag handle on the panel's right edge -->
+            <Thumb x:Name="PanelResizer" Grid.Column="1"
+                   Width="6" HorizontalAlignment="Right" Cursor="SizeWE"
+                   Visibility="{Binding IsPanelShown, Converter={StaticResource BoolToVisibility}}"
+                   DragStarted="PanelResizer_DragStarted"
+                   DragDelta="PanelResizer_DragDelta"
+                   DragCompleted="PanelResizer_DragCompleted">
+                <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="Transparent">
+                            <Border x:Name="Line" Width="2" HorizontalAlignment="Right" Background="Transparent" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Line" Property="Background" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Thumb.Template>
+            </Thumb>
 
             <!-- Editor Area (Column 2) -->
             <Grid Grid.Column="2">
@@ -373,8 +421,21 @@
                     Background="{DynamicResource DeskbridgePanelBackgroundBrush}"
                     BorderBrush="{StaticResource PanelEdgeGradientHorizontal}"
                     BorderThickness="0,0,0,1">
-                    <ScrollViewer HorizontalScrollBarVisibility="Auto"
-                                  VerticalScrollBarVisibility="Disabled">
+                    <DockPanel>
+                    <!-- Always there in full screen, in case the remote session keeps F11 for itself -->
+                    <ui:Button DockPanel.Dock="Right"
+                        Content="Exit full screen"
+                        ToolTip="Exit full screen (F11)"
+                        Icon="{ui:SymbolIcon FullScreenMinimize20}"
+                        Appearance="Transparent"
+                        MinHeight="0" Padding="10,0" FontSize="12"
+                        VerticalAlignment="Stretch"
+                        Command="{Binding ExitFullscreenCommand}"
+                        Visibility="{Binding IsFullscreen, Converter={StaticResource BoolToVisibility}}" />
+                    <ScrollViewer x:Name="TabScroller"
+                                  HorizontalScrollBarVisibility="Hidden"
+                                  VerticalScrollBarVisibility="Disabled"
+                                  PreviewMouseWheel="TabScroller_PreviewMouseWheel">
                         <ItemsControl ItemsSource="{Binding Tabs}"
                             behaviors:TabReorderBehavior.EnableReorder="True">
                             <ItemsControl.ItemsPanel>
@@ -387,6 +448,7 @@
                                     <Border x:Name="TabBorder" Height="{StaticResource TabBarHeight}" Padding="8,0"
                                         Margin="0,0,1,0"
                                         Cursor="Hand"
+                                        Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                         BorderThickness="0,2,0,0"
                                         ToolTip="{Binding TooltipText}">
                                         <!-- TAB-01v2: Named brush for Storyboard animation targeting (Phase 10 pattern) -->
@@ -399,17 +461,20 @@
                                             </Style>
                                         </Border.Style>
 
-                                        <!-- D-07 context menu: Close / Close Others / Close All. No icons, no separators, no extra items. -->
+                                        <!-- D-07 context menu: Close / Close Others / Close All. No icons, no separators, no extra items.
+                                             A menu is not part of the window's visual tree, so looking for the
+                                             ItemsControl from inside it finds nothing. The tab carries the window's
+                                             view model in its Tag, and the menu reads it from there. -->
                                         <Border.ContextMenu>
                                             <ContextMenu>
                                                 <MenuItem Header="Close"
-                                                    Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    Command="{Binding PlacementTarget.Tag.CloseTabCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                     CommandParameter="{Binding}" />
                                                 <MenuItem Header="Close Others"
-                                                    Command="{Binding DataContext.CloseOtherTabsCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                    Command="{Binding PlacementTarget.Tag.CloseOtherTabsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                     CommandParameter="{Binding}" />
                                                 <MenuItem Header="Close All"
-                                                    Command="{Binding DataContext.CloseAllTabsCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
+                                                    Command="{Binding PlacementTarget.Tag.CloseAllTabsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                             </ContextMenu>
                                         </Border.ContextMenu>
 
@@ -553,6 +618,7 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
+                    </DockPanel>
                 </Border>
 
                 <!-- Viewport (Editor Row 1, D-08 empty state, SHEL-07 airspace-safe) -->
@@ -596,6 +662,7 @@
         <!-- Status Bar (Root Grid Row 2) -->
         <Border Grid.Row="2"
             Height="{StaticResource StatusBarHeight}"
+            Visibility="{Binding IsFullscreen, Converter={StaticResource InverseBoolToVisibility}}"
             Background="{DynamicResource SystemAccentColorPrimaryBrush}">
             <DockPanel Margin="{StaticResource StatusBarContentMargin}">
                 <TextBlock DockPanel.Dock="Right"
@@ -671,9 +738,9 @@
              cards are hit-testable.
 
              ACCEPTED TRADE-OFF: as a separate top-level HWND the popup renders
-             above in-window ContentDialog scrims (incl. the lock overlay dialog);
-             ContentDialogHost itself stays in-window because dialog flows already
-             use AirspaceSwapper.SnapshotAndHideAll. Also accepted: WPF force-fits
+             above in-window ContentDialog scrims (it is closed while the app is
+             locked); ContentDialogHost itself stays in-window because dialogs
+             already hide the sessions (DialogCoordinator). Also accepted: WPF force-fits
              a Popup's HWND onto a single monitor, so dragging the window past a
              screen edge (or spanning two monitors) shifts the popup and
              de-anchors the toast stack until the window is back on one screen —
@@ -702,5 +769,9 @@
                                             DataContext="{Binding ToastStack}" />
             </Grid>
         </Popup>
+    </Grid>
+
+        <!-- Lock screen: its own opaque layer, last so nothing in the window can cover it -->
+        <views:LockScreenView x:Name="LockLayer" Grid.Row="1" Visibility="Collapsed" DataContext="{x:Null}" />
     </Grid>
 </ui:FluentWindow>

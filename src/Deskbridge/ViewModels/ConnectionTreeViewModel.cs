@@ -6,11 +6,10 @@ using Deskbridge.Core.Models;
 using Deskbridge.Core.Services;
 using Deskbridge.Core.Settings;
 using Deskbridge.Dialogs;
-using Deskbridge.Protocols.Rdp;
+using Deskbridge.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Wpf.Ui;
 using Wpf.Ui.Controls;
-using Wpf.Ui.Extensions;
 
 namespace Deskbridge.ViewModels;
 
@@ -26,12 +25,11 @@ public partial class ConnectionTreeViewModel : ObservableObject
     private readonly IConnectionStore _connectionStore;
     private readonly IConnectionQuery _connectionQuery;
     private readonly ICredentialService _credentialService;
-    private readonly IContentDialogService _contentDialogService;
+    private readonly IDialogCoordinator _dialogs;
     private readonly ISnackbarService _snackbarService;
     private readonly IServiceProvider _serviceProvider;
     private readonly IEventBus _eventBus;
     private readonly ITabHostManager _tabHostManager;
-    private readonly AirspaceSwapper _airspace;
     private readonly IWindowStateService _windowState;
 
     /// <summary>
@@ -43,31 +41,31 @@ public partial class ConnectionTreeViewModel : ObservableObject
     // Cached full tree for restoring after search filter clears
     private ObservableCollection<TreeItemViewModel> _fullTree = [];
 
-    // Guard against concurrent dialog opens (ShowAsync throws if host is already busy)
-    private bool _isDialogOpen;
+    private readonly UiThread _ui = new();
+
+    /// <summary>Folders that are closed. Survives rebuilding the tree and restarting the app.</summary>
+    private HashSet<Guid> _collapsedGroups = [];
 
     public ConnectionTreeViewModel(
         IConnectionStore connectionStore,
         IConnectionQuery connectionQuery,
         ICredentialService credentialService,
-        IContentDialogService contentDialogService,
+        IDialogCoordinator dialogs,
         ISnackbarService snackbarService,
         IServiceProvider serviceProvider,
         IEventBus eventBus,
         ITabHostManager tabHostManager,
-        AirspaceSwapper airspace,
         IDebouncer debouncer,
         IWindowStateService windowState)
     {
         _connectionStore = connectionStore;
         _connectionQuery = connectionQuery;
         _credentialService = credentialService;
-        _contentDialogService = contentDialogService;
+        _dialogs = dialogs;
         _snackbarService = snackbarService;
         _serviceProvider = serviceProvider;
         _eventBus = eventBus;
         _tabHostManager = tabHostManager;
-        _airspace = airspace;
         _searchDebouncer = debouncer;
         _windowState = windowState;
 
@@ -139,10 +137,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsQuickCredentialFieldsVisible));
                 OnPropertyChanged(nameof(IsQuickCredentialFieldsEnabled));
                 OnPropertyChanged(nameof(IsQuickPasswordVisible));
-                OnPropertyChanged(nameof(HasStoredCredential));
-                OnPropertyChanged(nameof(ShowQuickPasswordButton));
-                OnPropertyChanged(nameof(ShowQuickPasswordField));
-                OnPropertyChanged(nameof(ShowQuickPasswordCancel));
+                RefreshStoredCredentialState();
             }
         }
     }
@@ -171,31 +166,33 @@ public partial class ConnectionTreeViewModel : ObservableObject
     public void StartQuickPasswordChange()
     {
         _isQuickChangingPassword = true;
-        OnPropertyChanged(nameof(ShowQuickPasswordButton));
-        OnPropertyChanged(nameof(ShowQuickPasswordField));
-        OnPropertyChanged(nameof(ShowQuickPasswordCancel));
-        OnPropertyChanged(nameof(ShowQuickNoPassword));
+        RefreshStoredCredentialState();
     }
 
     public void CancelQuickPasswordChange()
     {
+        if (!_isQuickChangingPassword) return;
         _isQuickChangingPassword = false;
-        OnPropertyChanged(nameof(ShowQuickPasswordButton));
-        OnPropertyChanged(nameof(ShowQuickPasswordField));
-        OnPropertyChanged(nameof(ShowQuickPasswordCancel));
-        OnPropertyChanged(nameof(ShowQuickNoPassword));
+        RefreshStoredCredentialState();
     }
 
-    public void ClearQuickPassword()
+    /// <summary>Deletes the saved password of the selected connection.</summary>
+    [RelayCommand]
+    private void RemoveQuickPassword()
     {
         if (PrimarySelectedItem is not ConnectionTreeItemViewModel connVm) return;
-        var model = _connectionStore.GetById(connVm.Id);
-        if (model is null) return;
-        try { _credentialService.DeleteForConnection(model); } catch { }
+        if (_connectionStore.GetById(connVm.Id) is not { } model) return;
+        try
+        {
+            StoredLogin.Remove(_credentialService, model);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Failed to delete the password of connection {ConnectionId}", model.Id);
+            ShowError("Password not removed", "Windows Credential Manager did not delete it.");
+        }
         _isQuickChangingPassword = false;
-        OnPropertyChanged(nameof(HasStoredCredential));
-        OnPropertyChanged(nameof(ShowQuickPasswordButton));
-        OnPropertyChanged(nameof(ShowQuickPasswordField));
+        RefreshStoredCredentialState();
     }
 
     public void RefreshStoredCredentialState()
@@ -217,31 +214,28 @@ public partial class ConnectionTreeViewModel : ObservableObject
         OnPropertyChanged(nameof(IsQuickPasswordVisible));
         OnPropertyChanged(nameof(IsQuickCredentialFieldsVisible));
         OnPropertyChanged(nameof(IsQuickCredentialFieldsEnabled));
-        OnPropertyChanged(nameof(HasStoredCredential));
-        OnPropertyChanged(nameof(ShowQuickPasswordButton));
-        OnPropertyChanged(nameof(ShowQuickPasswordField));
+        RefreshStoredCredentialState();
     }
 
-    /// <summary>
-    /// After <see cref="RefreshTree"/> rebuilds the tree with new ViewModel instances,
-    /// re-select the item matching <paramref name="itemId"/> so that
-    /// <see cref="PrimarySelectedItem"/> points to the fresh instance and quick
-    /// properties bindings reflect updated data.
-    /// </summary>
-    private void RestoreSelectionById(Guid itemId)
+    /// <summary>Selects one item, for example the connection that was just added.</summary>
+    private void SelectById(Guid itemId)
     {
-        var match = FindItemById(RootItems, itemId);
-        if (match is null) return;
+        if (FindItemById(RootItems, itemId) is { } match) Select([match], match);
+    }
 
-        // Clear old selection state
-        foreach (var sel in SelectedItems.ToList())
-            sel.IsSelected = false;
+    /// <summary>Makes one item the whole selection, or nothing.</summary>
+    public void SelectOnly(TreeItemViewModel? item) => Select(item is null ? [] : [item], item);
+
+    private void Select(IReadOnlyList<TreeItemViewModel> items, TreeItemViewModel? primary)
+    {
+        foreach (var old in SelectedItems.ToList()) old.IsSelected = false;
         SelectedItems.Clear();
-
-        // Select the new instance
-        match.IsSelected = true;
-        SelectedItems.Add(match);
-        PrimarySelectedItem = match;
+        foreach (var item in items)
+        {
+            item.IsSelected = true;
+            SelectedItems.Add(item);
+        }
+        PrimarySelectedItem = primary;
     }
 
     private static TreeItemViewModel? FindItemById(
@@ -336,11 +330,29 @@ public partial class ConnectionTreeViewModel : ObservableObject
     {
         IsConnectionCardExpanded = settings.IsConnectionCardExpanded;
         IsCredentialsCardExpanded = settings.IsCredentialsCardExpanded;
+        _collapsedGroups = [.. settings.CollapsedGroups ?? []];
+        foreach (var group in AllGroups(_fullTree)) group.IsExpanded = !_collapsedGroups.Contains(group.Id);
     }
 
     /// <summary>Phase 9 (D-02): capture current card state for persistence.</summary>
     public PropertiesPanelRecord GetPropertiesPanelSettings() =>
-        new(IsConnectionCardExpanded, IsCredentialsCardExpanded);
+        new(IsConnectionCardExpanded, IsCredentialsCardExpanded,
+            CollapsedGroupIds() is { Count: > 0 } collapsed ? collapsed.ToList() : null);
+
+    private HashSet<Guid> CollapsedGroupIds()
+    {
+        if (_fullTree.Count > 0)
+        {
+            _collapsedGroups = AllGroups(_fullTree).Where(g => !g.IsExpanded).Select(g => g.Id).ToHashSet();
+        }
+        return _collapsedGroups;
+    }
+
+    private static IEnumerable<GroupTreeItemViewModel> AllGroups(IEnumerable<TreeItemViewModel> items) =>
+        items.OfType<GroupTreeItemViewModel>().SelectMany(g => AllGroups(g.Children).Prepend(g));
+
+    internal void ShowError(string title, string message) =>
+        _snackbarService.Show(title, message, ControlAppearance.Danger, null, TimeSpan.FromSeconds(6));
 
     /// <summary>Phase 9 (PROP-02): refresh status dot when selection changes.</summary>
     partial void OnPrimarySelectedItemChanged(TreeItemViewModel? value)
@@ -360,12 +372,12 @@ public partial class ConnectionTreeViewModel : ObservableObject
 
     private void OnTabStateChanged(TabStateChangedEvent evt)
     {
-        SetOnUiThread(() =>
+        _ui.Run(() =>
         {
             _connectionStateMap[evt.ConnectionId] = evt.State;
 
             // TREE-01: propagate state to tree item VM for status dot
-            var treeItem = FindItemById(RootItems, evt.ConnectionId) as ConnectionTreeItemViewModel;
+            var treeItem = FindItemById(_fullTree, evt.ConnectionId) as ConnectionTreeItemViewModel;
             if (treeItem is not null)
                 treeItem.ConnectionState = evt.State;
 
@@ -377,42 +389,21 @@ public partial class ConnectionTreeViewModel : ObservableObject
         });
     }
 
-    private void OnTabClosed(TabClosedEvent evt)
+    private void OnTabClosed(TabClosedEvent evt) => _ui.Run(() => ClearConnectionState(evt.ConnectionId));
+
+    private void OnConnectionClosed(ConnectionClosedEvent evt) => _ui.Run(() =>
     {
-        SetOnUiThread(() =>
-        {
-            _connectionStateMap.Remove(evt.ConnectionId);
+        // Sessions finish in the background. By now the same connection may have a new tab, whose
+        // state is not this session's to clear.
+        if (!_tabHostManager.TryGetExistingTab(evt.Connection.Id, out _)) ClearConnectionState(evt.Connection.Id);
+    });
 
-            // TREE-01: clear status dot
-            var treeItem = FindItemById(RootItems, evt.ConnectionId) as ConnectionTreeItemViewModel;
-            if (treeItem is not null)
-                treeItem.ConnectionState = null;
-
-            if (PrimarySelectedItem is ConnectionTreeItemViewModel conn
-                && conn.Id == evt.ConnectionId)
-            {
-                SelectedConnectionState = null;
-            }
-        });
-    }
-
-    private void OnConnectionClosed(ConnectionClosedEvent evt)
+    private void ClearConnectionState(Guid connectionId)
     {
-        SetOnUiThread(() =>
-        {
-            _connectionStateMap.Remove(evt.Connection.Id);
-
-            // TREE-01: clear status dot
-            var treeItem = FindItemById(RootItems, evt.Connection.Id) as ConnectionTreeItemViewModel;
-            if (treeItem is not null)
-                treeItem.ConnectionState = null;
-
-            if (PrimarySelectedItem is ConnectionTreeItemViewModel conn
-                && conn.Id == evt.Connection.Id)
-            {
-                SelectedConnectionState = null;
-            }
-        });
+        _connectionStateMap.Remove(connectionId);
+        if (FindItemById(_fullTree, connectionId) is ConnectionTreeItemViewModel item) item.ConnectionState = null;
+        if (PrimarySelectedItem is ConnectionTreeItemViewModel selected && selected.Id == connectionId)
+            SelectedConnectionState = null;
     }
 
     /// <summary>
@@ -422,16 +413,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
     /// </summary>
     private void OnDataChanged(ConnectionDataChangedEvent _)
     {
-        SetOnUiThread(() => RefreshTree());
-    }
-
-    private static void SetOnUiThread(Action action)
-    {
-        var app = System.Windows.Application.Current;
-        if (app is null || app.Dispatcher.CheckAccess())
-            action();
-        else
-            app.Dispatcher.InvokeAsync(action);
+        _ui.Run(RefreshTree);
     }
 
     // --- Tree building ---
@@ -455,19 +437,31 @@ public partial class ConnectionTreeViewModel : ObservableObject
         // from the original ConnectionModel (ConnectionNode only carries Id/Name/Hostname/GroupId/SortOrder/Depth)
         var connectionLookup = connections.ToDictionary(c => c.Id);
 
+        _collapsedGroups = CollapsedGroupIds();
         var tree = ConnectionTreeBuilder.Build(connections, groups);
         var rootItems = MapToViewModels(tree, connectionLookup);
 
+        // The new tree has new item objects. Everything about the old ones that the person set up,
+        // the selection and a search, is carried over by id.
+        var selected = SelectedItems.Select(i => i.Id).ToHashSet();
+        var primary = PrimarySelectedItem?.Id;
+
         _fullTree = rootItems;
-        RootItems = new ObservableCollection<TreeItemViewModel>(rootItems);
 
         // TREE-01: restore status dots after tree rebuild (Pitfall 4 from RESEARCH.md)
         foreach (var (connId, state) in _connectionStateMap)
         {
-            var treeItem = FindItemById(RootItems, connId) as ConnectionTreeItemViewModel;
-            if (treeItem is not null)
+            if (FindItemById(_fullTree, connId) is ConnectionTreeItemViewModel treeItem)
                 treeItem.ConnectionState = state;
         }
+
+        _searchDebouncer.Cancel();
+        ApplySearchFilter(SearchText);
+
+        if (selected.Count == 0 && primary is null) return;
+        var found = selected.Select(id => FindItemById(_fullTree, id)).OfType<TreeItemViewModel>().ToList();
+        Select(found, primary is { } p ? FindItemById(_fullTree, p) : null);
+        RefreshQuickProperties();
     }
 
     private ObservableCollection<TreeItemViewModel> MapToViewModels(
@@ -486,7 +480,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
                         Name = g.Name,
                         ParentGroupId = g.ParentGroupId,
                         SortOrder = g.SortOrder,
-                        IsExpanded = true,
+                        IsExpanded = !_collapsedGroups.Contains(g.Id),
                         HasCredentials = _credentialService.HasGroupCredentials(g.Id),
                         Depth = g.Depth
                     };
@@ -590,101 +584,141 @@ public partial class ConnectionTreeViewModel : ObservableObject
 
     // --- Quick properties inline edit ---
 
-    public void SaveConnectionFromQuickEdit(ConnectionTreeItemViewModel connVm)
+    /// <summary>
+    /// Saves what was typed in the quick properties panel. Returns false, puts the saved values
+    /// back and says why when it could not.
+    /// </summary>
+    public bool SaveConnectionFromQuickEdit(ConnectionTreeItemViewModel connVm)
     {
-        var hostname = connVm.Hostname?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(hostname))
-            return;
+        if (_connectionStore.GetById(connVm.Id) is not { } saved) return false;
+
+        var edited = saved.Clone();
+        edited.Hostname = connVm.Hostname?.Trim() ?? "";
+        edited.Name = string.IsNullOrWhiteSpace(connVm.Name) ? edited.Hostname : connVm.Name.Trim();
+        edited.Port = connVm.Port;
+        (edited.Username, edited.Domain) = StoredLogin.Clean(connVm.Username, connVm.Domain);
+        edited.CredentialMode = connVm.CredentialMode;
 
         // Validate port range (T-03-07)
-        if (connVm.Port < 1 || connVm.Port > 65535)
-            return;
-
-        var model = _connectionStore.GetById(connVm.Id);
-        if (model is null)
-            return;
-
-        var domain = connVm.Domain?.TrimEnd('\\');
-        model.Name = connVm.Name;
-        model.Hostname = hostname;
-        model.Port = connVm.Port;
-        model.Username = connVm.Username;
-        model.Domain = domain;
-        connVm.Domain = domain;
-        model.CredentialMode = connVm.CredentialMode;
-        model.UpdatedAt = DateTime.UtcNow;
-        _connectionStore.Save(model);
-
-        // Sync username/domain to CredentialManager when a stored credential exists.
-        // Without this, domain/username edits in quick properties silently desync from
-        // CredentialManager -- ResolveCredentialsStage reads CredentialManager at connect
-        // time and overwrites the model with the stale values.
-        if (connVm.CredentialMode == CredentialMode.Own)
+        var problem = edited.Hostname.Length == 0 ? "The hostname can't be empty."
+            : edited.Port is < 1 or > 65535 ? "The port must be between 1 and 65535."
+            : null;
+        if (problem is not null)
         {
-            try
-            {
-                var existing = _credentialService.GetForConnection(model);
-                if (existing is not null && !string.IsNullOrEmpty(existing.Password))
-                {
-                    _credentialService.StoreForConnection(
-                        model,
-                        connVm.Username ?? string.Empty,
-                        connVm.Domain,
-                        existing.Password);
-                }
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Error(ex, "Failed to sync credentials for connection {ConnectionId} via quick-properties", model.Id);
-            }
+            CopyToItem(saved, connVm);
+            ShowError("Change not saved", problem);
+            return false;
+        }
+
+        if (SameValues(edited, saved))
+        {
+            CopyToItem(saved, connVm);
+            return true;
+        }
+
+        try
+        {
+            _connectionStore.Save(edited);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Quick edit of connection {ConnectionId} could not be saved", saved.Id);
+            CopyToItem(saved, connVm);
+            ShowError("Change not saved", "The connections file could not be written.");
+            return false;
+        }
+
+        CopyToItem(edited, connVm);
+        SyncStoredLogin(edited);
+        return true;
+    }
+
+    private static bool SameValues(ConnectionModel a, ConnectionModel b) =>
+        (a.Name, a.Hostname, a.Port, a.Username ?? "", a.Domain ?? "", a.CredentialMode)
+        == (b.Name, b.Hostname, b.Port, b.Username ?? "", b.Domain ?? "", b.CredentialMode);
+
+    private static void CopyToItem(ConnectionModel from, ConnectionTreeItemViewModel to)
+    {
+        to.Name = from.Name;
+        to.Hostname = from.Hostname;
+        to.Port = from.Port;
+        to.Username = from.Username;
+        to.Domain = from.Domain;
+        to.CredentialMode = from.CredentialMode;
+    }
+
+    /// <summary>Keeps the login saved in Windows the same as the connection's.</summary>
+    private void SyncStoredLogin(ConnectionModel model)
+    {
+        try
+        {
+            StoredLogin.Sync(_credentialService, model);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Failed to sync credentials for connection {ConnectionId}", model.Id);
+            ShowError("Saved login not updated", "Windows Credential Manager did not accept the change.");
         }
     }
 
     /// <summary>
-    /// Persist a password typed into the quick properties PasswordBox. Only
-    /// applies when the selection is a connection in Own mode; skips empty
-    /// passwords so a stray LostFocus doesn't overwrite stored credentials.
+    /// Saves a password typed into the quick properties panel. Only for a connection with its own
+    /// login; an empty password is ignored. Returns whether it was saved.
     /// </summary>
-    public void SaveQuickPassword(string password)
+    public bool SaveQuickPassword(string password)
     {
-        if (string.IsNullOrEmpty(password)) return;
-        if (PrimarySelectedItem is not ConnectionTreeItemViewModel connVm) return;
-        if (connVm.CredentialMode != CredentialMode.Own) return;
+        if (string.IsNullOrEmpty(password)) return false;
+        if (PrimarySelectedItem is not ConnectionTreeItemViewModel { CredentialMode: CredentialMode.Own } connVm) return false;
+        if (_connectionStore.GetById(connVm.Id) is not { } model) return false;
 
-        var model = _connectionStore.GetById(connVm.Id);
-        if (model is null) return;
-
-        // Matches ConnectionEditorViewModel.Save (line 217-224): credential-store
-        // failures here are reached via PasswordBox.LostFocus → Dispatcher, and an
-        // unhandled CredentialAPIException on that path terminates the process
-        // (observed in Windows Event Log as 0xe0434352 CLR fatal). Quick-props is a
-        // convenience path — log and swallow; the user can retry via the editor.
         try
         {
-            _credentialService.StoreForConnection(
-                model,
-                connVm.Username ?? string.Empty,
-                connVm.Domain,
-                password);
+            _credentialService.StoreForConnection(model, connVm.Username ?? "", connVm.Domain, password);
         }
         catch (Exception ex)
         {
             Serilog.Log.Error(ex, "Failed to store credentials for connection {ConnectionId} via quick-properties", model.Id);
+            ShowError("Password not saved", "Windows Credential Manager did not accept it.");
+            return false;
         }
+        _isQuickChangingPassword = false;
+        RefreshStoredCredentialState();
+        return true;
     }
 
-    public void SaveGroupFromQuickEdit(GroupTreeItemViewModel groupVm)
+    /// <summary>Saves a folder renamed in the quick properties panel. An empty name is put back.</summary>
+    public bool SaveGroupFromQuickEdit(GroupTreeItemViewModel groupVm)
     {
-        var name = groupVm.Name?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(name))
-            return;
+        if (_connectionStore.GetGroupById(groupVm.Id) is not { } saved) return false;
 
-        var group = _connectionStore.GetGroupById(groupVm.Id);
-        if (group is null)
-            return;
+        var name = groupVm.Name?.Trim() ?? "";
+        if (name.Length == 0)
+        {
+            groupVm.Name = saved.Name;
+            ShowError("Change not saved", "The name can't be empty.");
+            return false;
+        }
 
-        group.Name = name;
-        _connectionStore.SaveGroup(group);
+        groupVm.Name = name;
+        if (name == saved.Name) return true;
+        try
+        {
+            _connectionStore.SaveGroup(new ConnectionGroup
+            {
+                Id = saved.Id,
+                Name = name,
+                ParentGroupId = saved.ParentGroupId,
+                SortOrder = saved.SortOrder,
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Renaming group {GroupId} could not be saved", saved.Id);
+            groupVm.Name = saved.Name;
+            ShowError("Change not saved", "The connections file could not be written.");
+            return false;
+        }
     }
 
     // --- Move-to group list for context menu ---
@@ -736,347 +770,179 @@ public partial class ConnectionTreeViewModel : ObservableObject
     // --- Commands ---
 
     [RelayCommand]
-    private async Task NewConnectionAsync(Guid? defaultGroupId = null)
+    private Task NewConnectionAsync(Guid? defaultGroupId = null) => Guarded("New Connection", async () =>
     {
-        if (_isDialogOpen) return;
+        var vm = _serviceProvider.GetRequiredService<ConnectionEditorViewModel>();
+        vm.Initialize();
+        if (defaultGroupId is not null) vm.GroupId = defaultGroupId;
+        await ShowConnectionEditorAsync(vm);
+    });
 
-        _isDialogOpen = true;
-        try
+    /// <summary>Ctrl+T: connects to a computer once, without adding it to the list.</summary>
+    [RelayCommand]
+    private Task QuickConnectAsync() => Guarded("Quick Connect", async () =>
+    {
+        QuickConnectDialog? dialog = null;
+        var result = await _dialogs.TryShowAsync(host => dialog = new QuickConnectDialog(host));
+        if (result == ContentDialogResult.Primary && dialog?.Target is { } target)
+            _eventBus.Publish(new ConnectionRequestedEvent(target.ToConnection()));
+    });
+
+    [RelayCommand]
+    private Task NewGroupAsync(Guid? parentGroupId = null) => Guarded("New Group", async () =>
+    {
+        var vm = _serviceProvider.GetRequiredService<GroupEditorViewModel>();
+        vm.Initialize();
+        if (parentGroupId is not null) vm.ParentGroupId = parentGroupId;
+        await ShowGroupEditorAsync(vm);
+    });
+
+    [RelayCommand]
+    private Task EditItemAsync(TreeItemViewModel? item) => Guarded("Edit", async () =>
+    {
+        if (item is ConnectionTreeItemViewModel && _connectionStore.GetById(item.Id) is { } connection)
         {
-            var host = _contentDialogService.GetDialogHostEx();
-            if (host is null)
-            {
-                Serilog.Log.Error("ContentDialogHost is null; cannot show New Connection dialog");
-                return;
-            }
-
             var vm = _serviceProvider.GetRequiredService<ConnectionEditorViewModel>();
-            vm.Initialize();
-
-            // Pre-select the group when invoked from a group context menu
-            if (defaultGroupId is not null)
-            {
-                vm.GroupId = defaultGroupId;
-            }
-
-            var dialog = new ConnectionEditorDialog(host, vm);
-
-            _airspace.SnapshotAndHideAll();
-            try
-            {
-                var result = await dialog.ShowAsync();
-
-                if (result == ContentDialogResult.Primary)
-                {
-                    var saved = vm.Save();
-                    RefreshTree();
-                    RestoreSelectionById(saved.Id);
-                    RefreshQuickProperties();
-                }
-            }
-            finally
-            {
-                _airspace.RestoreAll();
-            }
+            vm.Initialize(connection);
+            await ShowConnectionEditorAsync(vm);
         }
-        catch (Exception ex)
+        else if (item is GroupTreeItemViewModel && _connectionStore.GetGroupById(item.Id) is { } group)
         {
-            Serilog.Log.Error(ex, "Failed to show New Connection dialog");
-        }
-        finally
-        {
-            _isDialogOpen = false;
-        }
-    }
-
-    [RelayCommand]
-    private async Task NewGroupAsync(Guid? parentGroupId = null)
-    {
-        if (_isDialogOpen) return;
-
-        _isDialogOpen = true;
-        try
-        {
-            var host = _contentDialogService.GetDialogHostEx();
-            if (host is null)
-            {
-                Serilog.Log.Error("ContentDialogHost is null; cannot show New Group dialog");
-                return;
-            }
-
             var vm = _serviceProvider.GetRequiredService<GroupEditorViewModel>();
-            vm.Initialize();
+            vm.Initialize(group);
+            await ShowGroupEditorAsync(vm);
+        }
+    });
 
-            // Pre-select the parent group when invoked from a connection or group context menu.
-            // Mirrors NewConnectionAsync(Guid? defaultGroupId) at line 686-707.
-            if (parentGroupId is not null)
-            {
-                vm.ParentGroupId = parentGroupId;
-            }
+    // The editors save before they close. If that fails they stay open and say so, with everything
+    // that was typed still in them.
 
-            var dialog = new GroupEditorDialog(host, vm);
+    private async Task ShowConnectionEditorAsync(ConnectionEditorViewModel vm)
+    {
+        var result = await _dialogs.TryShowAsync(host => new ConnectionEditorDialog(host, vm));
+        // Saved can be true after Cancel: the connection was written, but Windows refused the password.
+        if (result != ContentDialogResult.Primary && !vm.IsSaved) return;
+        RefreshTree();
+        SelectById(vm.ConnectionId);
+    }
 
-            _airspace.SnapshotAndHideAll();
-            try
-            {
-                var result = await dialog.ShowAsync();
+    private async Task ShowGroupEditorAsync(GroupEditorViewModel vm)
+    {
+        var result = await _dialogs.TryShowAsync(host => new GroupEditorDialog(host, vm));
+        if (result != ContentDialogResult.Primary && !vm.IsSaved) return;
+        RefreshTree();
+        SelectById(vm.GroupId);
+    }
 
-                if (result == ContentDialogResult.Primary)
-                {
-                    vm.Save();
-                    RefreshTree();
-                }
-            }
-            finally
-            {
-                _airspace.RestoreAll();
-            }
+    /// <summary>These run from button clicks, where an exception would end the app.</summary>
+    private async Task Guarded(string what, Func<Task> action)
+    {
+        try
+        {
+            await action();
         }
         catch (Exception ex)
         {
-            Serilog.Log.Error(ex, "Failed to show New Group dialog");
-        }
-        finally
-        {
-            _isDialogOpen = false;
+            Serilog.Log.Error(ex, "{Dialog} failed", what);
+            ShowError($"{what} failed", "The details are in the log.");
         }
     }
 
     [RelayCommand]
-    private async Task EditItemAsync(TreeItemViewModel? item)
+    private Task DeleteSelectedAsync() => Guarded("Delete", async () =>
     {
-        if (item is null) return;
-        if (_isDialogOpen) return;
+        // Snapshot (Pitfall 7: the collection may change while the question is open)
+        var items = SelectedItems.ToList();
+        if (items.Count == 0) return;
 
-        _isDialogOpen = true;
-        try
+        // Everything inside a deleted folder goes with it. From the store, because a search can
+        // hide part of the folder.
+        var groupIds = items.OfType<GroupTreeItemViewModel>()
+            .SelectMany(g => ConnectionTree.GroupWithSubgroups(_connectionStore, g.Id))
+            .ToHashSet();
+        var connectionIds = ConnectionTree.ConnectionsIn(_connectionStore, groupIds).Select(c => c.Id)
+            .Concat(items.OfType<ConnectionTreeItemViewModel>().Select(c => c.Id))
+            .ToHashSet();
+
+        var (title, content) = DescribeDelete(items, groupIds.Count, connectionIds.Count);
+        var result = await _dialogs.TryShowAsync(host => new ContentDialog(host)
         {
-            // Flush pending quick-panel bindings (race: right-click from TextBox to Edit
-            // may not have triggered LostFocus yet -- context menu captures focus first).
-            if (item is ConnectionTreeItemViewModel pendingConn)
+            Title = title,
+            Content = new System.Windows.Controls.TextBlock
             {
-                SaveConnectionFromQuickEdit(pendingConn);
-            }
-            else if (item is GroupTreeItemViewModel pendingGroup)
-            {
-                SaveGroupFromQuickEdit(pendingGroup);
-            }
-
-            var host = _contentDialogService.GetDialogHostEx();
-            if (host is null)
-            {
-                Serilog.Log.Error("ContentDialogHost is null; cannot show Edit dialog");
-                return;
-            }
-
-            if (item is ConnectionTreeItemViewModel connItem)
-            {
-                var existing = _connectionStore.GetById(connItem.Id);
-                if (existing is null) return;
-
-                var vm = _serviceProvider.GetRequiredService<ConnectionEditorViewModel>();
-                vm.Initialize(existing);
-
-                var dialog = new ConnectionEditorDialog(host, vm);
-
-                _airspace.SnapshotAndHideAll();
-                try
-                {
-                    var result = await dialog.ShowAsync();
-
-                    if (result == ContentDialogResult.Primary)
-                    {
-                        var saved = vm.Save();
-                        RefreshTree();
-                        RestoreSelectionById(saved.Id);
-                        RefreshQuickProperties();
-                    }
-                }
-                finally
-                {
-                    _airspace.RestoreAll();
-                }
-            }
-            else if (item is GroupTreeItemViewModel groupItem)
-            {
-                var existing = _connectionStore.GetGroupById(groupItem.Id);
-                if (existing is null) return;
-
-                var vm = _serviceProvider.GetRequiredService<GroupEditorViewModel>();
-                vm.Initialize(existing);
-
-                var dialog = new GroupEditorDialog(host, vm);
-
-                _airspace.SnapshotAndHideAll();
-                try
-                {
-                    var result = await dialog.ShowAsync();
-
-                    if (result == ContentDialogResult.Primary)
-                    {
-                        vm.Save();
-                        RefreshTree();
-                        RestoreSelectionById(groupItem.Id);
-                        RefreshQuickProperties();
-                    }
-                }
-                finally
-                {
-                    _airspace.RestoreAll();
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "Failed to show Edit dialog");
-        }
-        finally
-        {
-            _isDialogOpen = false;
-        }
-    }
-
-    [RelayCommand]
-    private async Task DeleteSelectedAsync()
-    {
-        if (SelectedItems.Count == 0) return;
-        if (_isDialogOpen) return;
-
-        // Snapshot selected items (Pitfall 7: collection may change during async)
-        var itemsToDelete = SelectedItems.ToList();
-
-        // Build confirmation message per UI-SPEC copywriting contract
-        string title;
-        string content;
-
-        if (itemsToDelete.Count == 1)
-        {
-            var single = itemsToDelete[0];
-            if (single is GroupTreeItemViewModel groupVm)
-            {
-                var connectionCount = groupVm.ConnectionCount;
-                title = "Delete group?";
-                content = $"Are you sure you want to delete the group {single.Name} and all {connectionCount} connections inside it? This action cannot be undone.";
-            }
-            else
-            {
-                title = "Delete connection?";
-                content = $"Are you sure you want to delete {single.Name}? This action cannot be undone.";
-            }
-        }
-        else
-        {
-            title = $"Delete {itemsToDelete.Count} items?";
-            content = $"Are you sure you want to delete {itemsToDelete.Count} selected items? This action cannot be undone.";
-        }
-
-        // Show confirmation dialog
-        ContentDialogResult result;
-        _isDialogOpen = true;
-        try
-        {
-            _airspace.SnapshotAndHideAll();
-            try
-            {
-                result = await _contentDialogService.ShowSimpleDialogAsync(
-                    new SimpleContentDialogCreateOptions
-                    {
-                        Title = title,
-                        Content = content,
-                        PrimaryButtonText = "Delete",
-                        CloseButtonText = "Cancel"
-                    });
-            }
-            finally
-            {
-                _airspace.RestoreAll();
-            }
-        }
-        finally
-        {
-            _isDialogOpen = false;
-        }
-
+                Text = content,
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 420,
+            },
+            PrimaryButtonText = "Delete",
+            PrimaryButtonAppearance = ControlAppearance.Danger,
+            CloseButtonText = "Cancel",
+        });
         if (result != ContentDialogResult.Primary) return;
 
-        // STAB-01: Wrap entire delete block in try/catch to prevent unhandled crash
-        try
+        await DeleteAsync(connectionIds, groupIds);
+    });
+
+    /// <summary>The question asked before deleting. Says what really goes.</summary>
+    internal static (string Title, string Content) DescribeDelete(
+        IReadOnlyList<TreeItemViewModel> items, int groupCount, int connectionCount)
+    {
+        const string End = " Saved passwords go too. This can't be undone.";
+        if (items is [ConnectionTreeItemViewModel single])
+            return ("Delete connection?", $"Delete {single.Name}?" + End);
+
+        if (items is [GroupTreeItemViewModel group])
         {
-            // Step 1: Close active RDP sessions before deleting data (Vector 4)
-            foreach (var item in itemsToDelete)
-            {
-                if (item is ConnectionTreeItemViewModel connItem)
-                {
-                    if (_tabHostManager.TryGetExistingTab(connItem.Id, out _))
-                        await _tabHostManager.CloseTabAsync(connItem.Id);
-                }
-                else if (item is GroupTreeItemViewModel groupItem)
-                {
-                    // Close tabs for all descendant connections in the group
-                    await CloseTabsForGroupDescendants(groupItem);
-                }
-            }
-
-            // Step 2: Collect IDs and delete credentials before batch delete
-            var connectionIdsToDelete = new List<Guid>();
-            var groupIdsToDelete = new List<Guid>();
-
-            foreach (var item in itemsToDelete)
-            {
-                if (item is ConnectionTreeItemViewModel connItem)
-                {
-                    var model = _connectionStore.GetById(connItem.Id);
-                    if (model is not null)
-                        _credentialService.DeleteForConnection(model);
-                    connectionIdsToDelete.Add(connItem.Id);
-                }
-                else if (item is GroupTreeItemViewModel groupItem)
-                {
-                    _credentialService.DeleteForGroup(groupItem.Id);
-                    groupIdsToDelete.Add(groupItem.Id);
-                }
-            }
-
-            // Step 3: Single-persist batch delete (Vector 1)
-            _connectionStore.DeleteBatch(connectionIdsToDelete, groupIdsToDelete);
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "Bulk delete failed");
+            if (connectionCount == 0 && groupCount == 1)
+                return ("Delete group?", $"Delete the empty group {group.Name}? This can't be undone.");
+            var inside = groupCount > 1
+                ? $"{Count(connectionCount, "connection")} and {Count(groupCount - 1, "group")} inside it"
+                : $"the {Count(connectionCount, "connection")} inside it";
+            return ("Delete group?", $"Delete the group {group.Name} and {inside}?" + End);
         }
 
-        SelectedItems.Clear();
-        PrimarySelectedItem = null;
-        RefreshTree();
+        var what = groupCount == 0
+            ? Count(connectionCount, "connection")
+            : $"{Count(groupCount, "group")} and {Count(connectionCount, "connection")}";
+        return ($"Delete {items.Count} items?", $"Delete {what}?" + End);
+
+        static string Count(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
     }
 
     /// <summary>
-    /// STAB-01: Recursively close active RDP tabs for all connections inside a group
-    /// (including nested sub-groups) before deleting the group data.
+    /// Deletes from the file first. Only when that worked do the passwords go and the sessions
+    /// close, so a failed delete leaves everything as it was.
     /// </summary>
-    private async Task CloseTabsForGroupDescendants(GroupTreeItemViewModel group)
+    internal async Task DeleteAsync(IReadOnlySet<Guid> connectionIds, IReadOnlySet<Guid> groupIds)
     {
-        foreach (var child in group.Children)
+        try
         {
-            if (child is ConnectionTreeItemViewModel connItem)
-            {
-                if (_tabHostManager.TryGetExistingTab(connItem.Id, out _))
-                    await _tabHostManager.CloseTabAsync(connItem.Id);
-            }
-            else if (child is GroupTreeItemViewModel nestedGroup)
-            {
-                await CloseTabsForGroupDescendants(nestedGroup);
-            }
+            _connectionStore.DeleteBatch(connectionIds, groupIds);
         }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Delete failed");
+            ShowError("Nothing was deleted", "The connections file could not be written.");
+            return;
+        }
+
+        Select([], null);
+        RefreshTree();
+
+        foreach (var id in connectionIds) _credentialService.DeleteForConnection(new ConnectionModel { Id = id });
+        foreach (var id in groupIds) _credentialService.DeleteForGroup(id);
+
+        await Task.WhenAll(connectionIds
+            .Where(id => _tabHostManager.TryGetExistingTab(id, out _))
+            .ToList()
+            .Select(_tabHostManager.CloseTabAsync));
     }
 
     // --- Phase 23 bulk operations (BULK-01 / BULK-02 / BULK-03) ---
 
     /// <summary>
     /// BULK-01/02: recursively collect every <see cref="ConnectionTreeItemViewModel"/> under
-    /// <paramref name="group"/> (nested sub-groups included). Mirrors the recursion shape of
-    /// <see cref="CloseTabsForGroupDescendants"/> but returns the connection VMs rather than
-    /// closing their tabs.
+    /// <paramref name="group"/> (nested sub-groups included).
     /// </summary>
     private List<ConnectionTreeItemViewModel> CollectDescendantConnections(GroupTreeItemViewModel group)
     {
@@ -1117,15 +983,14 @@ public partial class ConnectionTreeViewModel : ObservableObject
     [RelayCommand]
     private async Task ConnectAllAsync(GroupTreeItemViewModel? group)
     {
-        if (group is null || _isDialogOpen) return;
+        if (group is null || _isConnectingAll) return;
 
         var conns = CollectDescendantConnections(group);
         if (conns.Count == 0) return;
 
-        // WR-03: guard the WHOLE connect operation (confirm + connect loop), not just the
-        // confirmation sub-block. A single outer finally clears it so a second rapid Connect All
-        // cannot pass the entry guard and double the projected GDI load while this one runs.
-        _isDialogOpen = true;
+        // WR-03: covers the whole operation, question and connecting, so that a second quick
+        // Connect All cannot start before the first one's sessions count towards the limit.
+        _isConnectingAll = true;
         try
         {
             // WR-02 / W2 (audit): count only the connections that will actually be NEWLY opened —
@@ -1145,25 +1010,8 @@ public partial class ConnectionTreeViewModel : ObservableObject
             // run the switch-to loop below.
             if (toOpen > 0 && bulk.ConfirmBeforeBulkOperations && projected > bulk.GdiWarningThreshold)
             {
-                var host = _contentDialogService.GetDialogHostEx();
-                if (host is null)
-                {
-                    Serilog.Log.Error("ContentDialogHost is null; cannot show Connect All confirmation dialog");
-                    return;
-                }
-
-                ContentDialogResult result;
-                _airspace.SnapshotAndHideAll();
-                try
-                {
-                    var dialog = new BulkConnectConfirmDialog(host, toOpen, bulk.GdiWarningThreshold);
-                    result = await dialog.ShowAsync();
-                }
-                finally
-                {
-                    _airspace.RestoreAll();
-                }
-
+                var result = await _dialogs.TryShowAsync(
+                    host => new BulkConnectConfirmDialog(host, toOpen, bulk.GdiWarningThreshold));
                 if (result != ContentDialogResult.Primary) return;
             }
 
@@ -1185,9 +1033,11 @@ public partial class ConnectionTreeViewModel : ObservableObject
         }
         finally
         {
-            _isDialogOpen = false;
+            _isConnectingAll = false;
         }
     }
+
+    private bool _isConnectingAll;
 
     /// <summary>
     /// BULK-02: Close every active session in the group. Non-destructive — no confirmation, no
@@ -1224,8 +1074,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanEditSelected))]
     private async Task EditSelectedAsync()
     {
-        if (_isDialogOpen) return;
-
         // Snapshot the selected connections (Pitfall 7: collection may change during async).
         var selectedConnections = SelectedItems
             .OfType<ConnectionTreeItemViewModel>()
@@ -1240,13 +1088,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
             if (model is not null) models.Add(model);
         }
         if (models.Count < 2) return;
-
-        var host = _contentDialogService.GetDialogHostEx();
-        if (host is null)
-        {
-            Serilog.Log.Error("ContentDialogHost is null; cannot show Bulk Edit dialog");
-            return;
-        }
 
         // Build the available-group list (Id/DisplayName/Depth) for the Group ComboBox.
         // IN-03: bulk Group edit is assign-only by design — the list intentionally has no "(Root)"
@@ -1263,34 +1104,12 @@ public partial class ConnectionTreeViewModel : ObservableObject
         // failure (dialog stays open); true on success (dialog closes, Primary result returned).
         bool SaveCallback() => TryCommitBulkEdit(vm, models);
 
-        var dialog = new BulkEditDialog(host, vm, SaveCallback);
-
-        _isDialogOpen = true;
-        try
+        await Guarded("Bulk edit", async () =>
         {
-            _airspace.SnapshotAndHideAll();
-            try
-            {
-                var result = await dialog.ShowAsync();
-                // Primary only returns when SaveCallback succeeded (failure vetoes the close).
-                if (result != ContentDialogResult.Primary) return;
-
-                SelectedItems.Clear();
-                PrimarySelectedItem = null;
-            }
-            finally
-            {
-                _airspace.RestoreAll();
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "Failed to show Bulk Edit dialog");
-        }
-        finally
-        {
-            _isDialogOpen = false;
-        }
+            // Primary only returns when SaveCallback succeeded (failure vetoes the close).
+            var result = await _dialogs.TryShowAsync(host => new BulkEditDialog(host, vm, SaveCallback));
+            if (result == ContentDialogResult.Primary) Select([], null);
+        });
     }
 
     /// <summary>
@@ -1315,6 +1134,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
             // IMP-04: single atomic write — never a per-item Save loop. SaveBatch is itself
             // transactional (rolls back its in-memory state if the write throws).
             _connectionStore.SaveBatch(edited, Array.Empty<ConnectionGroup>());
+            foreach (var model in edited) SyncStoredLogin(model);
             // T-23-08: atomic all-or-nothing succeeded → notify the tree to refresh.
             _eventBus.Publish(new ConnectionDataChangedEvent());
             return true;
@@ -1367,7 +1187,16 @@ public partial class ConnectionTreeViewModel : ObservableObject
     {
         if (item is null) return;
 
-        Clipboard.SetText(item.Hostname);
+        try
+        {
+            Clipboard.SetText(item.Hostname);
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            // Another program has the clipboard open.
+            ShowError("Not copied", "The clipboard is in use by another program. Try again.");
+            return;
+        }
         _snackbarService.Show(
             "Copied",
             "Hostname copied to clipboard",
@@ -1384,266 +1213,95 @@ public partial class ConnectionTreeViewModel : ObservableObject
         var original = _connectionStore.GetById(item.Id);
         if (original is null) return;
 
-        // Create copy with new Guid and "(Copy)" suffix (T-03-14: do NOT copy credentials)
-        var copy = new ConnectionModel
-        {
-            Id = Guid.NewGuid(),
-            Name = $"{original.Name} (Copy)",
-            Hostname = original.Hostname,
-            Port = original.Port,
-            Username = original.Username,
-            Domain = original.Domain,
-            Protocol = original.Protocol,
-            GroupId = original.GroupId,
-            Notes = original.Notes,
-            CredentialMode = CredentialMode.Inherit, // Default to Inherit, user must set own creds
-            DisplaySettings = original.DisplaySettings is not null
-                ? new DisplaySettings
-                {
-                    Width = original.DisplaySettings.Width,
-                    Height = original.DisplaySettings.Height,
-                    SmartSizing = original.DisplaySettings.SmartSizing
-                }
-                : null,
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
-        };
+        // T-03-14: the password is not copied. A connection that had its own login gets the group's
+        // until somebody sets one, everything else is the same.
+        var copy = original.Clone();
+        copy.Id = Guid.NewGuid();
+        copy.Name = $"{original.Name} (Copy)";
+        if (copy.CredentialMode == CredentialMode.Own) copy.CredentialMode = CredentialMode.Inherit;
+        copy.CreatedAt = copy.UpdatedAt = DateTime.UtcNow;
+        copy.LastUsedAt = null;
 
-        _connectionStore.Save(copy);
+        if (!TrySave(() => _connectionStore.Save(copy))) return;
         RefreshTree();
+        SelectById(copy.Id);
     }
 
     [RelayCommand]
-    private void MoveToGroup(Guid? targetGroupId)
-    {
-        if (SelectedItems.Count == 0) return;
-
-        // Snapshot items (collection may change during iteration)
-        var items = SelectedItems.ToList();
-
-        foreach (var item in items)
-        {
-            if (item is ConnectionTreeItemViewModel connItem)
-            {
-                var model = _connectionStore.GetById(connItem.Id);
-                if (model is not null)
-                {
-                    model.GroupId = targetGroupId;
-                    model.UpdatedAt = DateTime.UtcNow;
-                    _connectionStore.Save(model);
-                }
-            }
-            else if (item is GroupTreeItemViewModel groupItem)
-            {
-                // Prevent moving a group into itself or its own descendant (circular reference)
-                if (targetGroupId is not null && IsDescendantOrSelf(groupItem, targetGroupId.Value))
-                    continue;
-
-                var group = _connectionStore.GetGroupById(groupItem.Id);
-                if (group is not null)
-                {
-                    group.ParentGroupId = targetGroupId;
-                    _connectionStore.SaveGroup(group);
-                }
-            }
-        }
-
-        RefreshTree();
-    }
+    private void MoveToGroup(Guid? targetGroupId) => Move(SelectedItems.ToList(), targetGroupId, target: null, after: true);
 
     /// <summary>
-    /// Append dragged items to the root level (ParentGroupId = null / GroupId = null).
-    /// Used when the user drops onto empty tree area (past the last item), which the
-    /// DragOver handler surfaces as a null drop target.
+    /// Moves dragged items to the end of the top level. Used when they are dropped on the empty
+    /// area below the tree.
     /// </summary>
-    public void MoveItemsToRoot(IReadOnlyList<TreeItemViewModel> draggedItems)
-    {
-        if (draggedItems.Count == 0) return;
-
-        // Place items at the end of the root level, each with SortOrder past the
-        // current maximum so they land after existing root entries.
-        var rootSiblings = GetSiblingsAtLevel(null);
-        int nextSort = (rootSiblings.Count == 0 ? 0 : rootSiblings.Max(s => s.sortOrder)) + 10;
-
-        foreach (var item in draggedItems)
-        {
-            ApplyMove(item, newGroupId: null, sortOrder: nextSort);
-            nextSort += 10;
-        }
-        RefreshTree();
-    }
+    public void MoveItemsToRoot(IReadOnlyList<TreeItemViewModel> draggedItems) =>
+        Move(draggedItems, groupId: null, target: null, after: true);
 
     /// <summary>
-    /// Reorder dragged items relative to a target. <paramref name="position"/> controls placement:
-    /// Before inserts dragged items just before target, After inserts after target, Into drops into
-    /// target (only valid if target is a group).
+    /// Drops dragged items just before or after <paramref name="target"/>, wherever that is, or
+    /// into it when it is a group.
     /// </summary>
     public void ReorderItems(
         IReadOnlyList<TreeItemViewModel> draggedItems,
         TreeItemViewModel target,
         DropPosition position)
     {
-        if (draggedItems.Count == 0) return;
-
-        // "Into" a group is equivalent to the existing MoveToGroup semantics.
         if (position == DropPosition.Into)
         {
-            if (target is not GroupTreeItemViewModel targetGroup) return;
-
-            foreach (var item in draggedItems)
-            {
-                ApplyMove(item, targetGroup.Id, sortOrder: null);
-            }
-            RefreshTree();
+            if (target is GroupTreeItemViewModel) Move(draggedItems, target.Id, target: null, after: true);
             return;
         }
+        var groupId = (target as ConnectionTreeItemViewModel)?.GroupId ?? (target as GroupTreeItemViewModel)?.ParentGroupId;
+        Move(draggedItems, groupId, target.Id, after: position == DropPosition.After);
+    }
 
-        // Determine new parent (the group that the target sits inside) and compute SortOrder
-        // midway between target and its adjacent sibling based on drop position.
-        Guid? newParentId;
-        int targetSortOrder;
-        if (target is ConnectionTreeItemViewModel targetConn)
-        {
-            newParentId = targetConn.GroupId;
-            targetSortOrder = targetConn.SortOrder;
-        }
-        else if (target is GroupTreeItemViewModel targetGrp)
-        {
-            newParentId = targetGrp.ParentGroupId;
-            targetSortOrder = targetGrp.SortOrder;
-        }
-        else return;
+    private void Move(IReadOnlyList<TreeItemViewModel> items, Guid? groupId, Guid? target, bool after)
+    {
+        // A group can't go into itself or anything inside it. Something whose group is moving as
+        // well stays in that group.
+        var insideMovedGroups = items.OfType<GroupTreeItemViewModel>()
+            .SelectMany(g => ConnectionTree.GroupWithSubgroups(_connectionStore, g.Id))
+            .ToHashSet();
+        if (groupId is { } destination && insideMovedGroups.Contains(destination)) return;
 
-        // Collect all siblings at the target's level (connections + groups), sorted by SortOrder.
-        var siblings = GetSiblingsAtLevel(newParentId)
-            .OrderBy(s => s.sortOrder)
+        var moved = items
+            .Where(i => i switch
+            {
+                ConnectionTreeItemViewModel c => c.GroupId is not { } id || !insideMovedGroups.Contains(id),
+                GroupTreeItemViewModel g => g.ParentGroupId is not { } id || !insideMovedGroups.Contains(id),
+                _ => false,
+            })
+            .Select(i => i.Id)
             .ToList();
+        if (moved.Count == 0) return;
 
-        int targetIndex = siblings.FindIndex(s => s.id == target.Id);
-        if (targetIndex < 0) return;
-
-        int newSortOrder;
-        if (position == DropPosition.Before)
+        var arrangedByHand = target is not null || ConnectionTree.SortOrderForNewItem(_connectionStore, groupId) != 0;
+        var (connections, groups) = ConnectionTree.Arrange(_connectionStore, moved, groupId, target, after);
+        if (!arrangedByHand)
         {
-            int prevSort = targetIndex > 0 ? siblings[targetIndex - 1].sortOrder : targetSortOrder - 20;
-            newSortOrder = (prevSort + targetSortOrder) / 2;
-            // Collision fallback: when neighbouring values are identical or only 1 apart,
-            // bump everything after so integer midpoints stay unique.
-            if (newSortOrder == prevSort || newSortOrder == targetSortOrder)
-            {
-                RebaseSortOrders(newParentId);
-                return;
-            }
-        }
-        else // After
-        {
-            int nextSort = targetIndex < siblings.Count - 1 ? siblings[targetIndex + 1].sortOrder : targetSortOrder + 20;
-            newSortOrder = (targetSortOrder + nextSort) / 2;
-            if (newSortOrder == targetSortOrder || newSortOrder == nextSort)
-            {
-                RebaseSortOrders(newParentId);
-                return;
-            }
+            // Nobody has put this group in order yet, so it shows by name. Moving something into it
+            // is no reason to change that.
+            connections.RemoveAll(c => !moved.Contains(c.Id));
+            groups.RemoveAll(g => !moved.Contains(g.Id));
+            foreach (var c in connections) c.SortOrder = 0;
+            foreach (var g in groups) g.SortOrder = 0;
         }
 
-        foreach (var item in draggedItems)
-        {
-            ApplyMove(item, newParentId, newSortOrder);
-            // Bump slightly so multi-drag preserves order within the drop slot.
-            newSortOrder += 1;
-        }
-
-        RefreshTree();
+        if (TrySave(() => _connectionStore.SaveBatch(connections, groups))) RefreshTree();
     }
 
-    private void ApplyMove(TreeItemViewModel item, Guid? newGroupId, int? sortOrder)
+    private bool TrySave(Action save)
     {
-        if (item is ConnectionTreeItemViewModel connItem)
+        try
         {
-            var model = _connectionStore.GetById(connItem.Id);
-            if (model is null) return;
-            model.GroupId = newGroupId;
-            if (sortOrder is not null) model.SortOrder = sortOrder.Value;
-            model.UpdatedAt = DateTime.UtcNow;
-            _connectionStore.Save(model);
+            save();
+            return true;
         }
-        else if (item is GroupTreeItemViewModel groupItem)
+        catch (Exception ex)
         {
-            // Prevent cycle: moving a group into itself or a descendant.
-            if (newGroupId is not null && IsDescendantOrSelf(groupItem, newGroupId.Value))
-                return;
-            var group = _connectionStore.GetGroupById(groupItem.Id);
-            if (group is null) return;
-            group.ParentGroupId = newGroupId;
-            if (sortOrder is not null) group.SortOrder = sortOrder.Value;
-            _connectionStore.SaveGroup(group);
+            Serilog.Log.Error(ex, "A change to the tree could not be saved");
+            ShowError("Change not saved", "The connections file could not be written.");
+            return false;
         }
-    }
-
-    private List<(Guid id, int sortOrder)> GetSiblingsAtLevel(Guid? parentId)
-    {
-        var result = new List<(Guid, int)>();
-        foreach (var g in _connectionStore.GetGroups())
-        {
-            if (g.ParentGroupId == parentId)
-                result.Add((g.Id, g.SortOrder));
-        }
-        foreach (var c in _connectionStore.GetAll())
-        {
-            if (c.GroupId == parentId)
-                result.Add((c.Id, c.SortOrder));
-        }
-        return result;
-    }
-
-    /// <summary>
-    /// When SortOrder integer midpoints collide (e.g. 5 and 6, midpoint = 5), rebuild the
-    /// sibling sequence using gaps of 10 so future inserts have room. This is a rare path
-    /// only triggered after many drags without rebase.
-    /// </summary>
-    private void RebaseSortOrders(Guid? parentId)
-    {
-        var siblings = GetSiblingsAtLevel(parentId)
-            .OrderBy(s => s.sortOrder)
-            .ToList();
-
-        int order = 10;
-        foreach (var (id, _) in siblings)
-        {
-            var g = _connectionStore.GetGroupById(id);
-            if (g is not null)
-            {
-                g.SortOrder = order;
-                _connectionStore.SaveGroup(g);
-            }
-            else
-            {
-                var c = _connectionStore.GetById(id);
-                if (c is not null)
-                {
-                    c.SortOrder = order;
-                    c.UpdatedAt = DateTime.UtcNow;
-                    _connectionStore.Save(c);
-                }
-            }
-            order += 10;
-        }
-
-        RefreshTree();
-    }
-
-    /// <summary>
-    /// Returns true if <paramref name="targetGroupId"/> is the group itself or a descendant of it.
-    /// Used to prevent circular group nesting.
-    /// </summary>
-    private static bool IsDescendantOrSelf(GroupTreeItemViewModel group, Guid targetGroupId)
-    {
-        if (group.Id == targetGroupId) return true;
-        foreach (var child in group.Children)
-        {
-            if (child is GroupTreeItemViewModel childGroup && IsDescendantOrSelf(childGroup, targetGroupId))
-                return true;
-        }
-        return false;
     }
 }

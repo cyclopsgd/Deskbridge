@@ -21,7 +21,7 @@ public class ConnectionTreeStateTrackingTests
         var connectionStore = Substitute.For<IConnectionStore>();
         var connectionQuery = Substitute.For<IConnectionQuery>();
         var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<IContentDialogService>();
+        var contentDialogService = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
         var snackbarService = Substitute.For<ISnackbarService>();
         var serviceProvider = Substitute.For<IServiceProvider>();
         _bus = new EventBus();
@@ -30,7 +30,7 @@ public class ConnectionTreeStateTrackingTests
         _sut = new ConnectionTreeViewModel(
             connectionStore, connectionQuery, credentialService,
             contentDialogService, snackbarService, serviceProvider,
-            _bus, tabHostManager, new AirspaceSwapper(), new FakeDebouncer(),
+            _bus, tabHostManager, new FakeDebouncer(),
             Substitute.For<IWindowStateService>());
     }
 

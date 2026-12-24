@@ -8,6 +8,7 @@
     PrimaryButtonText="Save"
     CloseButtonText="Cancel"
     PrimaryButtonAppearance="Primary"
+    IsPrimaryButtonEnabled="{Binding CanSave}"
     DefaultButton="Primary">
 
     <!-- BasedOn style for WPF-UI theming -->
@@ -46,10 +47,10 @@
         <Border Style="{StaticResource SeparatorStyle}" />
 
         <!-- Section header -->
-        <TextBlock Text="Group Credentials" Style="{StaticResource CardTitleStyle}" />
+        <TextBlock Text="Shared login (optional)" Style="{StaticResource CardTitleStyle}" />
 
         <!-- Helper text -->
-        <TextBlock Text="Credentials set here will be inherited by all connections in this group unless overridden."
+        <TextBlock Text="Connections in this group use this login unless they have their own."
             Style="{StaticResource CaptionStyle}"
             TextWrapping="Wrap"
             Margin="0,4,0,12" />
@@ -66,12 +67,18 @@
 
         <!-- Password -->
         <TextBlock Text="Password" Style="{StaticResource FieldLabelStyle}" />
-        <PasswordBox x:Name="GroupPasswordBox" Margin="{StaticResource FormFieldSpacing}" />
+        <ui:PasswordBox x:Name="GroupPasswordBox" Margin="0,0,0,8"
+            PlaceholderText="{Binding PasswordPlaceholder}" />
 
-        <!-- Inheritance count (shown only when credentials are set) -->
-        <TextBlock Text="{Binding InheritanceCount, StringFormat='{}{0} connections will inherit these credentials'}"
+        <!-- How many connections use the login, or that it will be removed -->
+        <TextBlock Text="{Binding LoginHint}"
             Style="{StaticResource CaptionStyle}"
-            Visibility="{Binding ShowInheritanceCount, Converter={StaticResource BoolToVisibility}}" />
+            TextWrapping="Wrap" />
+
+        <TextBlock Text="{Binding Error}"
+            Style="{StaticResource ErrorTextStyle}"
+            Margin="0,8,0,0"
+            Visibility="{Binding Error, Converter={StaticResource NullToCollapsed}}" />
 
     </StackPanel>
 </ui:ContentDialog>

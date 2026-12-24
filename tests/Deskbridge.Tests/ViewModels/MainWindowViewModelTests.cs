@@ -23,7 +23,7 @@ public class MainWindowViewModelTests
         _connectionStore = Substitute.For<IConnectionStore>();
         var connectionQuery = Substitute.For<IConnectionQuery>();
         var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<IContentDialogService>();
+        var contentDialogService = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
         var snackbarService = Substitute.For<ISnackbarService>();
         var serviceProvider = Substitute.For<IServiceProvider>();
         _bus = new EventBus();   // real bus so Publish/Subscribe deliver end-to-end
@@ -32,7 +32,7 @@ public class MainWindowViewModelTests
         var treeVm = new ConnectionTreeViewModel(
             _connectionStore, connectionQuery, credentialService,
             contentDialogService, snackbarService, serviceProvider, _bus, _tabHostManager,
-            new AirspaceSwapper(), new FakeDebouncer(),
+            new FakeDebouncer(),
             Substitute.For<IWindowStateService>());
 
         _sut = new MainWindowViewModel(treeVm, _tabHostManager, _bus, _connectionStore, new ToastStackViewModel());

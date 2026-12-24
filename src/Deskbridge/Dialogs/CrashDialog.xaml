@@ -6,11 +6,12 @@
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:local="clr-namespace:Deskbridge.Dialogs"
     mc:Ignorable="d"
-    Title="Deskbridge encountered an unexpected error"
+    Title="Something went wrong"
     DialogMaxWidth="480"
     PrimaryButtonText="Copy Details"
     PrimaryButtonAppearance="Secondary"
-    CloseButtonText="Restart"
+    SecondaryButtonText="Restart"
+    CloseButtonText="Keep Working"
     CloseButtonAppearance="Primary">
 
     <ui:ContentDialog.Resources>
@@ -23,6 +24,6 @@
     <StackPanel>
         <TextBlock Style="{StaticResource BodyStyle}"
                    TextWrapping="Wrap"
-                   Text="An unexpected error occurred. A log file with details has been saved to your AppData folder. You can copy the error details to clipboard for support, or restart the application." />
+                   Text="Deskbridge hit an unexpected error. Your sessions are still open, so you can usually keep working. If something looks wrong, restart; that closes all sessions. The details are in the log." />
     </StackPanel>
 </ui:ContentDialog>

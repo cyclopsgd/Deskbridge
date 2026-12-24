@@ -41,7 +41,7 @@ public sealed class KeyboardShortcutTests
         var connectionStore = Substitute.For<IConnectionStore>();
         var connectionQuery = Substitute.For<IConnectionQuery>();
         var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<IContentDialogService>();
+        var contentDialogService = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
         var snackbarService = Substitute.For<ISnackbarService>();
         var serviceProvider = Substitute.For<IServiceProvider>();
         bus = new EventBus();  // real bus so we can assert Publish-end-to-end
@@ -51,7 +51,7 @@ public sealed class KeyboardShortcutTests
         var tree = new ConnectionTreeViewModel(
             connectionStore, connectionQuery, credentialService,
             contentDialogService, snackbarService, serviceProvider, bus, tabHostManager,
-            new AirspaceSwapper(), new FakeDebouncer(),
+            new FakeDebouncer(),
             Substitute.For<IWindowStateService>());
 
         var ids = Enumerable.Range(0, initialTabs).Select(_ => Guid.NewGuid()).ToArray();
@@ -305,15 +305,14 @@ public sealed class KeyboardShortcutTests
     }
 
     [Fact]
-    public void CtrlW_IsNotHandledByRouter_StaysWithXamlKeyBinding()
+    public void CtrlW_ClosesTheActiveTab()
     {
-        // Ctrl+W is owned by the XAML <KeyBinding> at FluentWindow level — the router
-        // must NOT consume it, or we'd double-fire the close.
-        var vm = BuildVm(out _, out _, out _, initialTabs: 2, active: 0);
+        // In the router rather than a KeyBinding, which a text field in the window can swallow.
+        var vm = BuildVm(out var tabs, out _, out _, initialTabs: 2, active: 1);
 
-        var handled = KeyboardShortcutRouter.TryRoute(vm, Key.W, ModifierKeys.Control);
+        KeyboardShortcutRouter.TryRoute(vm, Key.W, ModifierKeys.Control).Should().BeTrue();
 
-        handled.Should().BeFalse("Ctrl+W stays with MainWindow.xaml line 15 KeyBinding");
+        tabs.Received(1).CloseTabAsync(vm.Tabs[1].ConnectionId);
     }
 
     // ----------------------------------------------------------- Phase 6 Plan 06-03

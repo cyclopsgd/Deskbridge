@@ -42,7 +42,8 @@
 
                 <ui:TextBox Grid.Column="1"
                             x:Name="SearchBox"
-                            FontSize="14"
+                            FontSize="{DynamicResource DeskbridgeBodyFontSize}"
+                            PlaceholderText="Search connections and commands"
                             BorderThickness="0"
                             Background="Transparent"
                             Margin="8,0,0,0"
@@ -63,6 +64,11 @@
             </Grid>
         </Border>
 
+        <TextBlock DockPanel.Dock="Top" Text="No matches"
+                   Style="{StaticResource BodyMutedStyle}"
+                   HorizontalAlignment="Center" Margin="0,24"
+                   Visibility="{Binding HasNoMatches, Converter={StaticResource BoolToVisibility}}" />
+
         <!-- Result list (bound to CommandPaletteViewModel.Items) -->
         <ListBox x:Name="ResultList"
                  ItemsSource="{Binding Items}"
@@ -76,11 +82,14 @@
                 <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
                     <Setter Property="Padding" Value="0" />
                     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <!-- The search field keeps the keyboard -->
+                    <Setter Property="Focusable" Value="False" />
+                    <EventSetter Event="PreviewMouseLeftButtonUp" Handler="Row_MouseLeftButtonUp" />
                 </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
                 <DataTemplate DataType="{x:Type vm:CommandPaletteRowViewModel}">
-                    <Border Padding="12,0" Height="40">
+                    <Border Padding="12,4" MinHeight="40">
                         <Grid VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="24" />
@@ -97,8 +106,10 @@
                                         VerticalAlignment="Center"
                                         Margin="8,0,0,0">
                                 <TextBlock Text="{Binding Title}"
+                                           TextTrimming="CharacterEllipsis"
                                            Style="{StaticResource BodyStyle}" />
                                 <TextBlock Text="{Binding Subtitle}"
+                                           TextTrimming="CharacterEllipsis"
                                            Style="{StaticResource CaptionStyle}"
                                            Visibility="{Binding Subtitle, Converter={StaticResource NullToCollapsed}}" />
                             </StackPanel>

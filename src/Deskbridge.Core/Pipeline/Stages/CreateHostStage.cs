@@ -27,7 +27,15 @@ public sealed class CreateHostStage(IProtocolHostFactory factory, IEventBus bus)
         // the time Publish returns the coordinator has already (a) marshaled to STA and
         // (b) mounted the host into ViewportGrid with a forced UpdateLayout(). The next
         // stage (ConnectStage) can then safely touch the AxHost HWND.
-        bus.Publish(new HostCreatedEvent(ctx.Connection, ctx.Host));
+        var created = new HostCreatedEvent(ctx.Connection, ctx.Host);
+        bus.Publish(created);
+
+        if (created.Rejected)
+        {
+            // The connection already has a live session; the coordinator disposed this host.
+            ctx.Host = null;
+            return Task.FromResult(new PipelineResult(false, "This connection is already open."));
+        }
 
         return Task.FromResult(new PipelineResult(true));
     }

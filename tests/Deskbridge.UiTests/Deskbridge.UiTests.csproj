@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The real window, driven like a person would. A project of its own because WPF allows one
+       Application per process, and many tests in Deskbridge.Tests rely on there being none. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <!-- For the stand-in session's window. See CLAUDE.md on UseWindowsForms. -->
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="FluentAssertions" />
+    <PackageReference Include="NSubstitute" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Deskbridge\Deskbridge.csproj" />
+    <ProjectReference Include="..\..\src\Deskbridge.Core\Deskbridge.Core.csproj" />
+    <ProjectReference Include="..\..\src\Deskbridge.Protocols.Rdp\Deskbridge.Protocols.Rdp.csproj" />
+  </ItemGroup>
+  <!-- ProjectReference does not pass these on. See Deskbridge.Tests.csproj. -->
+  <ItemGroup>
+    <Reference Include="AxMSTSCLib">
+      <HintPath>..\..\src\Deskbridge.Protocols.Rdp\Interop\AxMSTSCLib.dll</HintPath>
+    </Reference>
+    <Reference Include="MSTSCLib">
+      <HintPath>..\..\src\Deskbridge.Protocols.Rdp\Interop\MSTSCLib.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

@@ -1,7 +1,11 @@
 using System.Windows;
 using System.Windows.Media;
+using Deskbridge.Core.Models;
 
 namespace Deskbridge.Protocols.Rdp;
+
+/// <summary>What <see cref="ViewportMeasurement.ChooseDesktopSize"/> decided, in pixels.</summary>
+public readonly record struct DesktopSize(int Width, int Height, bool ScaleToFit, bool FollowsWindow);
 
 /// <summary>
 /// Static helpers for measuring the RDP viewport's physical pixel dimensions and
@@ -111,5 +115,24 @@ public static class ViewportMeasurement
     public static int ClampDesktopDimension(int value)
     {
         return Math.Clamp(value, MinDimension, MaxDimension) & ~7;
+    }
+
+    /// <summary>
+    /// The size of the remote desktop. A size chosen for the connection wins and stays the same for
+    /// the whole session. Otherwise the desktop is as large as the session area and follows it.
+    /// </summary>
+    /// <param name="chosen">The connection's own display settings.</param>
+    /// <param name="viewportWidth">Session area in physical pixels, or null when it is not known.</param>
+    /// <param name="viewportHeight">See <paramref name="viewportWidth"/>.</param>
+    public static DesktopSize ChooseDesktopSize(DisplaySettings? chosen, int? viewportWidth, int? viewportHeight)
+    {
+        if (chosen is { Width: > 0 and var width, Height: > 0 and var height })
+            return new(ClampDesktopDimension(width), ClampDesktopDimension(height), chosen.SmartSizing, FollowsWindow: false);
+
+        // 1:1 pixels, so no scaling and no blur.
+        if (viewportWidth is > 0 and var w && viewportHeight is > 0 and var h)
+            return new(ClampDesktopDimension(w), ClampDesktopDimension(h), ScaleToFit: false, FollowsWindow: true);
+
+        return new(1920, 1080, ScaleToFit: true, FollowsWindow: true);
     }
 }

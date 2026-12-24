@@ -7,7 +7,8 @@ using Microsoft.Extensions.Logging;
 namespace Deskbridge.Core.Pipeline.Stages;
 
 /// <summary>
-/// Awaits <see cref="IProtocolHost.ConnectAsync"/> with a configurable timeout (default 30s).
+/// Awaits <see cref="IProtocolHost.ConnectAsync"/>. The timeout (default 30s) covers the wait for
+/// the server to answer; it stops applying once <see cref="IProtocolHost.ServerResponded"/> fires.
 /// Publishes <see cref="ConnectionEstablishedEvent"/> on success or
 /// <see cref="ConnectionFailedEvent"/> on <see cref="RdpConnectFailedException"/> /
 /// <see cref="TimeoutException"/> / <see cref="COMException"/>.
@@ -38,22 +39,28 @@ public sealed class ConnectStage : IConnectionPipelineStage
             return new PipelineResult(false, "Host not created — CreateHostStage must run first.");
         }
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.CancellationToken);
-        cts.CancelAfter(_timeout);
+        var host = ctx.Host;
+
+        // Two separate ways to stop waiting: the caller cancelled (tab closed, retry stopped),
+        // or the server never answered. The second one is switched off as soon as the server
+        // responds, because from then on the time belongs to whoever is signing in.
+        using var timeout = new CancellationTokenSource(_timeout);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ctx.CancellationToken, timeout.Token);
+        EventHandler onServerResponded = (_, _) => timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+        host.ServerResponded += onServerResponded;
 
         try
         {
             // Plain await — continuations stay on STA per D-11 (WPF DispatcherSynchronizationContext).
-            var connectTask = ctx.Host.ConnectAsync(ctx);
-            var finished = await Task.WhenAny(connectTask, Task.Delay(Timeout.Infinite, cts.Token));
+            var connectTask = host.ConnectAsync(ctx);
+            var finished = await Task.WhenAny(connectTask, Task.Delay(Timeout.Infinite, stop.Token));
             if (finished != connectTask)
             {
                 // [CITED: audit C1 follow-up] Observe the abandoned connect task. The
-                // disconnect-before-dispose cleanup (DisposeHostSafelyAsync → DisconnectAsync →
-                // OnDisconnectedDuringConnect → _loginTcs.TrySetException) faults this task
-                // AFTER we abandon it here; without a continuation that fault surfaces as an
-                // UnobservedTaskException and a misleading CrashHandler log on every
-                // connect-timeout cleanup. Type name only (T-04-EXC).
+                // disconnect-before-dispose cleanup faults this task AFTER we abandon it here;
+                // without a continuation that fault surfaces as an UnobservedTaskException and a
+                // misleading CrashHandler log on every connect-timeout cleanup.
+                // Type name only (T-04-EXC).
                 _ = connectTask.ContinueWith(
                     t => _logger.LogDebug(
                         "Abandoned connect task faulted: {ExceptionType}",
@@ -61,11 +68,28 @@ public sealed class ConnectStage : IConnectionPipelineStage
                     CancellationToken.None,
                     TaskContinuationOptions.OnlyOnFaulted,
                     TaskScheduler.Default);
-                throw new TimeoutException($"RDP connect exceeded {_timeout.TotalSeconds}s timeout.");
+
+                if (ctx.CancellationToken.IsCancellationRequested)
+                {
+                    return Cancelled(ctx);
+                }
+
+                _logger.LogWarning(
+                    "Connect to {Hostname} timed out after {Seconds}s", ctx.Connection.Hostname, _timeout.TotalSeconds);
+                var reason = $"No answer from the server after {_timeout.TotalSeconds:0} seconds";
+                return Fail(ctx, host, reason, new TimeoutException($"RDP connect exceeded {_timeout.TotalSeconds}s timeout."));
             }
+
+            if (connectTask.IsCanceled)
+            {
+                // The host was closed while it was still connecting. Whoever closed it owns the
+                // clean-up, and closing a tab is not a failure worth announcing.
+                return Cancelled(ctx);
+            }
+
             await connectTask;  // Propagate exception if any
 
-            _bus.Publish(new ConnectionEstablishedEvent(ctx.Connection, ctx.Host));
+            _bus.Publish(new ConnectionEstablishedEvent(ctx.Connection, host));
             return new PipelineResult(true);
         }
         catch (RdpConnectFailedException ex)
@@ -75,17 +99,36 @@ public sealed class ConnectStage : IConnectionPipelineStage
             _logger.LogWarning(
                 "Connect failed for {Hostname}: RdpConnectFailedException discReason={DiscReason} reason={Reason}",
                 ctx.Connection.Hostname, ex.DiscReason, ex.HumanReason);
-            _bus.Publish(new ConnectionFailedEvent(ctx.Connection, ex.HumanReason, ex));
-            return new PipelineResult(false, ex.HumanReason);
+            return Fail(ctx, host, ex.HumanReason, ex);
         }
-        catch (Exception ex) when (ex is TimeoutException or COMException or OperationCanceledException)
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or InvalidCastException)
         {
             _logger.LogWarning(
                 "Connect failed for {Hostname}: {ExceptionType} HResult={HResult:X8}",
                 ctx.Connection.Hostname, ex.GetType().Name, ex.HResult);
-            var reason = $"{ex.GetType().Name} (HResult 0x{ex.HResult:X8})";
-            _bus.Publish(new ConnectionFailedEvent(ctx.Connection, reason, ex));
-            return new PipelineResult(false, reason);
+            // InvalidOperationException covers AxHost.InvalidActiveXStateException and
+            // ObjectDisposedException. Handled here rather than in the coordinator's fallback
+            // because only this stage knows WHICH host failed.
+            return Fail(ctx, host, $"{ex.GetType().Name} (HResult 0x{ex.HResult:X8})", ex);
         }
+        finally
+        {
+            host.ServerResponded -= onServerResponded;
+        }
+    }
+
+    private PipelineResult Cancelled(ConnectionContext ctx)
+    {
+        _logger.LogInformation("Connect to {Hostname} was cancelled", ctx.Connection.Hostname);
+        return new PipelineResult(false, "Cancelled");
+    }
+
+    private PipelineResult Fail(ConnectionContext ctx, IProtocolHost host, string reason, Exception ex)
+    {
+        _bus.Publish(new ConnectionFailedEvent(ctx.Connection, reason, ex, host)
+        {
+            IsReconnectAttempt = ctx.IsReconnect,
+        });
+        return new PipelineResult(false, reason);
     }
 }

@@ -1,0 +1,57 @@
+using Deskbridge.Core.Interfaces;
+using Deskbridge.Core.Models;
+
+namespace Deskbridge.Core.Services;
+
+/// <summary>
+/// Windows Credential Manager keeps the user name together with the password, and the connection has
+/// a user name as well. Everything that edits the one has to call this for the other.
+/// </summary>
+public static class StoredLogin
+{
+    /// <summary>
+    /// Brings the saved login in line with the connection. With "own credentials" the user name and
+    /// domain next to the password are updated. With "prompt" the password is removed: the person
+    /// asked to be asked. With "inherit" nothing changes.
+    /// </summary>
+    public static void Sync(ICredentialService credentials, ConnectionModel connection)
+    {
+        if (connection.CredentialMode == CredentialMode.Inherit) return;
+        var saved = credentials.GetForConnection(connection);
+        if (saved is null) return;
+        if (connection.CredentialMode == CredentialMode.Prompt)
+        {
+            Remove(credentials, connection);
+            return;
+        }
+        if (string.IsNullOrEmpty(saved.Password)) return;
+        if (Same(saved.UserName, connection.Username) && Same(saved.Domain, connection.Domain)) return;
+        credentials.StoreForConnection(connection, connection.Username ?? "", connection.Domain, saved.Password);
+
+        static bool Same(string? a, string? b) => string.Equals(a ?? "", b ?? "", StringComparison.Ordinal);
+    }
+
+    /// <summary>Removes the saved password. Throws when it is still there afterwards.</summary>
+    public static void Remove(ICredentialService credentials, ConnectionModel connection)
+    {
+        credentials.DeleteForConnection(connection);
+        if (credentials.GetForConnection(connection) is not null)
+            throw new InvalidOperationException("Windows Credential Manager did not delete the password.");
+    }
+
+    /// <summary>
+    /// Tidies a typed user name and domain. "CORP\bob" in the user name field and "CORP\" in the
+    /// domain field are both common.
+    /// </summary>
+    public static (string? Username, string? Domain) Clean(string? username, string? domain)
+    {
+        username = username?.Trim();
+        domain = domain?.Trim().TrimEnd('\\');
+        if (string.IsNullOrEmpty(domain) && username?.IndexOf('\\') is > 0 and var i)
+        {
+            domain = username[..i];
+            username = username[(i + 1)..];
+        }
+        return (username, domain);
+    }
+}

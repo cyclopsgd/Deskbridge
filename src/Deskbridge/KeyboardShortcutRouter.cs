@@ -24,7 +24,9 @@ namespace Deskbridge;
 /// LockAppCommand delegates to AppLockController.LockAsync which is idempotent.</item>
 /// </list>
 ///
-/// <para>Ctrl+W stays in XAML <c>KeyBinding</c> — we do not re-handle it here.</para>
+/// <para>Every app shortcut is here and nowhere else. <see cref="MainWindow.OnPreviewKeyDown"/>
+/// asks first whether the app is locked or a dialog is open; a shortcut declared as a
+/// <c>KeyBinding</c> in XAML would get past that check.</para>
 /// </summary>
 public static class KeyboardShortcutRouter
 {
@@ -120,8 +122,8 @@ public static class KeyboardShortcutRouter
             return true;
         }
 
-        // Ctrl+F4 — close active tab.
-        if (!shift && key == Key.F4)
+        // Ctrl+W / Ctrl+F4 — close active tab.
+        if (!shift && (key == Key.W || key == Key.F4))
         {
             if (vm.ActiveTab is { } active
                 && vm.CloseTabCommand.CanExecute(active))

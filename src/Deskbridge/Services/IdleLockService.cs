@@ -54,6 +54,14 @@ public sealed class IdleLockService : IDisposable
 
     private bool _disposed;
 
+    /// <summary>False when there is no password, so there is nothing to lock with.</summary>
+    private bool _enabled;
+
+    private bool _countSessionActivity;
+
+    /// <summary>The idle time allowed. The timer's own interval can be shorter, see <see cref="OnTick"/>.</summary>
+    private TimeSpan _limit;
+
     public IdleLockService(IEventBus bus, SecuritySettingsRecord security)
     {
         ArgumentNullException.ThrowIfNull(bus);
@@ -68,21 +76,31 @@ public sealed class IdleLockService : IDisposable
         var dispatcher = System.Windows.Application.Current?.Dispatcher
                          ?? Dispatcher.CurrentDispatcher;
 
-        _timer = new DispatcherTimer(DispatcherPriority.Normal, dispatcher)
-        {
-            Interval = TimeSpan.FromMinutes(Math.Max(1, security.AutoLockTimeoutMinutes)),
-        };
+        _timer = new DispatcherTimer(DispatcherPriority.Normal, dispatcher);
         _timer.Tick += OnTick;
-
-        // Phase 6.1: don't start timer or subscribe to input when password is disabled
-        if (!security.RequireMasterPassword)
-        {
-            _handler = (_, _) => { }; // no-op so Dispose() is safe
-            return;
-        }
 
         _handler = (_, e) => HandleInput(e);
         InputManager.Current.PreProcessInput += _handler;
+
+        Apply(security);
+        _bus.Subscribe<SecuritySettingsChangedEvent>(this, e => Apply(e.Security));
+    }
+
+    /// <summary>Takes over new settings straight away and starts counting from now.</summary>
+    private void Apply(SecuritySettingsRecord security)
+    {
+        if (_disposed) return;
+        _enabled = security.RequireMasterPassword;
+        _countSessionActivity = security.CountSessionActivity;
+        _limit = TimeSpan.FromMinutes(Math.Max(1, security.AutoLockTimeoutMinutes));
+        _timer.Stop();
+        if (_enabled) CountFrom(_limit);
+    }
+
+    private void CountFrom(TimeSpan remaining)
+    {
+        _timer.Stop();
+        _timer.Interval = remaining;
         _timer.Start();
     }
 
@@ -94,16 +112,45 @@ public sealed class IdleLockService : IDisposable
     /// </summary>
     internal void SetIntervalForTesting(TimeSpan interval)
     {
-        _timer.Stop();
-        _timer.Interval = interval;
-        _timer.Start();
+        _limit = interval;
+        CountFrom(_limit);
     }
 
     private void OnTick(object? sender, EventArgs e)
     {
         _timer.Stop();
+        if (_countSessionActivity && IsAppActive() && IdleTime() is var idle && idle < _limit)
+        {
+            // Nothing was typed in Deskbridge itself, but it is the window in front and the
+            // keyboard or mouse was used: somebody is working in a session. Look again when
+            // the limit would be reached counting from that.
+            CountFrom(_limit - idle);
+            return;
+        }
         _bus.Publish(new AppLockedEvent(LockReason.Timeout));
     }
+
+    private static bool IsAppActive() =>
+        System.Windows.Application.Current?.Windows.OfType<Window>().Any(w => w.IsActive) == true;
+
+    /// <summary>Time since the keyboard or mouse was last used, in any window.</summary>
+    private static TimeSpan IdleTime()
+    {
+        var info = new LastInputInfo { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<LastInputInfo>() };
+        return GetLastInputInfo(ref info)
+            ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.Time))
+            : TimeSpan.MaxValue;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint Size;
+        public uint Time;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo info);
 
     /// <summary>
     /// Production handler. Unwraps the source from <paramref name="e"/> then
@@ -128,7 +175,7 @@ public sealed class IdleLockService : IDisposable
     /// </summary>
     internal bool HandleInputFromSource(DependencyObject? source)
     {
-        if (_disposed) return false;
+        if (_disposed || !_enabled) return false;
 
         if (source is not null && FindAncestor<WindowsFormsHost>(source) is not null)
         {
@@ -137,8 +184,7 @@ public sealed class IdleLockService : IDisposable
             return false;
         }
 
-        _timer.Stop();
-        _timer.Start();
+        CountFrom(_limit);
         return true;
     }
 

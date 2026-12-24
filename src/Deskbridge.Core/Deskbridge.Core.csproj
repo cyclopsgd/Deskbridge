@@ -23,5 +23,6 @@
     <!-- Phase 5: TabHostManager LRU tests use a small internal test seam
          (PushLastClosedForTesting) to avoid brittle reflection on LinkedList state. -->
     <InternalsVisibleTo Include="Deskbridge.Tests" />
+    <InternalsVisibleTo Include="Deskbridge.UiTests" />
   </ItemGroup>
 </Project>

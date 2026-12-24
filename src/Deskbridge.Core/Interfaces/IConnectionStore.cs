@@ -4,8 +4,19 @@ namespace Deskbridge.Core.Interfaces;
 
 public interface IConnectionStore
 {
+    /// <summary>
+    /// What went wrong while loading, in words for the person using the app. Null when nothing did.
+    /// </summary>
+    string? LoadProblem => null;
+
     IReadOnlyList<ConnectionModel> GetAll();
     ConnectionModel? GetById(Guid id);
+
+    /// <summary>
+    /// Saves when a connection was last used and touches nothing else. Does nothing when the
+    /// connection no longer exists.
+    /// </summary>
+    void RecordLastUsed(Guid id, DateTime whenUtc);
     void Save(ConnectionModel connection);
     void Delete(Guid id);
     IReadOnlyList<ConnectionGroup> GetGroups();

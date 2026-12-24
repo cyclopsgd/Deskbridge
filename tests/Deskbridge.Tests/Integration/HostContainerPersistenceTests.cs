@@ -350,13 +350,13 @@ public sealed class HostContainerPersistenceTests
             var store = Substitute.For<IConnectionStore>();
             var query = Substitute.For<IConnectionQuery>();
             var creds = Substitute.For<ICredentialService>();
-            var dialog = Substitute.For<Wpf.Ui.IContentDialogService>();
+            var dialog = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
             var snack = Substitute.For<Wpf.Ui.ISnackbarService>();
             var sp = Substitute.For<IServiceProvider>();
             var model = new ConnectionModel { Id = Guid.NewGuid(), Name = "test", Hostname = "h" };
             store.GetById(model.Id).Returns(model);
 
-            var tree = new ConnectionTreeViewModel(store, query, creds, dialog, snack, sp, bus, tabHostManager, new AirspaceSwapper(), new FakeDebouncer(), Substitute.For<IWindowStateService>());
+            var tree = new ConnectionTreeViewModel(store, query, creds, dialog, snack, sp, bus, tabHostManager, new FakeDebouncer(), Substitute.For<IWindowStateService>());
             var vm = new MainWindowViewModel(tree, tabHostManager, bus, store, new ToastStackViewModel());
 
             vm.HasNoTabs.Should().BeTrue("initial state");

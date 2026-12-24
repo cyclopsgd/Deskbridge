@@ -31,10 +31,11 @@
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="72" />
+                <ColumnDefinition Width="96" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -76,7 +77,7 @@
                 IsChecked="{Binding IsCredentialModeEnabled, Mode=TwoWay}"
                 ToolTip="Apply this field to all selected connections"
                 VerticalAlignment="Center" Margin="0,0,4,8" />
-            <TextBlock Grid.Row="2" Grid.Column="1" Text="Credential"
+            <TextBlock Grid.Row="2" Grid.Column="1" Text="Credentials"
                 Style="{StaticResource FieldLabelCompactStyle}"
                 VerticalAlignment="Center" Margin="0,0,0,8" />
             <!-- Explicit ItemTemplate avoids the "- - -" SelectionBoxItem glyph trap -->
@@ -142,7 +143,34 @@
                     </DataTemplate>
                 </ComboBox.ItemTemplate>
             </ComboBox>
+
+            <!-- Server that can't be verified -->
+            <CheckBox Grid.Row="6" Grid.Column="0"
+                IsChecked="{Binding IsWarnEnabled, Mode=TwoWay}"
+                ToolTip="Apply this field to all selected connections"
+                VerticalAlignment="Center" Margin="0,0,4,8" />
+            <TextBlock Grid.Row="6" Grid.Column="1" Text="Unverified server"
+                Style="{StaticResource FieldLabelCompactStyle}"
+                VerticalAlignment="Center" Margin="0,0,0,8" />
+            <ComboBox Grid.Row="6" Grid.Column="2"
+                ItemsSource="{Binding WarnOptions}"
+                SelectedValue="{Binding WarnField.Value}"
+                SelectedValuePath="Value"
+                IsEnabled="{Binding IsWarnEnabled}"
+                Margin="0,0,0,8">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding DisplayName}" />
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
         </Grid>
+
+        <TextBlock Text="The passwords saved for these connections will be removed."
+            Style="{StaticResource CaptionStyle}"
+            TextWrapping="Wrap"
+            Visibility="{Binding RemovesPasswords, Converter={StaticResource BoolToVisibility}}"
+            Margin="0,0,0,4" />
 
         <!-- Validation message (shown imperatively by OnButtonClick on invalid Apply) -->
         <TextBlock x:Name="ValidationMessage"

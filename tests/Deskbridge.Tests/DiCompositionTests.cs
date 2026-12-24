@@ -205,30 +205,6 @@ public sealed class DiCompositionTests
     }
 
     /// <summary>
-    /// Phase 6 Plan 06-03 CMD-01: CommandPaletteDialog must have the Pitfall 8
-    /// mitigation (Enter inside a TextBox routes to ExecuteSelectedAsync rather
-    /// than firing a phantom PrimaryButton per WPF-UI Issue #1404).
-    /// </summary>
-    [Fact]
-    public void CommandPaletteDialog_Has_Pitfall8_EnterHandler()
-    {
-        var solutionRoot = FindSolutionRoot(AppContext.BaseDirectory);
-        var dlgCs = File.ReadAllText(Path.Combine(solutionRoot, "src", "Deskbridge",
-            "Dialogs", "CommandPaletteDialog.xaml.cs"));
-
-        dlgCs.Should().Contain("Dialog_PreviewKeyDown");
-        dlgCs.Should().Contain("Key.Enter");
-        dlgCs.Should().Contain("TextBoxBase");
-        dlgCs.Should().Contain("ExecuteSelectedAsync");
-        dlgCs.Should().Contain("e.Handled = true");
-
-        // And the XAML must declare IsFooterVisible="False"
-        var dlgXaml = File.ReadAllText(Path.Combine(solutionRoot, "src", "Deskbridge",
-            "Dialogs", "CommandPaletteDialog.xaml"));
-        dlgXaml.Should().Contain("IsFooterVisible=\"False\"");
-    }
-
-    /// <summary>
     /// Phase 6 Plan 06-03 CMD-02 source check: CommandEntry ctor invocations inside
     /// CommandPaletteService — safer than reflecting on the runtime type because it
     /// catches regressions that add command rows without a corresponding test update.

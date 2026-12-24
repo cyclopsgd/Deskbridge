@@ -22,19 +22,27 @@ namespace Deskbridge;
 public partial class App : Application
 {
     private ServiceProvider? _serviceProvider;
+    private readonly bool _startsItself = true;
+
+    public App() { }
+
+    /// <summary>For the UI tests: only the resources. They call <see cref="StartAsync"/> with services of their own.</summary>
+    internal App(bool startsItself) => _startsItself = startsItself;
 
     /// <summary>
-    /// Phase 6 Plan 06-04 (LOG-04): exposes the DI container so
-    /// <see cref="CrashHandler.TryShowCrashDialog"/> can resolve
-    /// <see cref="IContentDialogService"/> without taking a static dependency
-    /// on the service collection. Nullable because a crash during App ctor
-    /// would fire BEFORE the provider is built.
+    /// The services, for <see cref="CrashHandler"/>. Null until they are built, because a crash can
+    /// come before that.
     /// </summary>
     internal IServiceProvider? Services => _serviceProvider;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (!_startsItself) return;
+
+        // Windows closes the app when its last window closes. Until the main window is up there may
+        // be none, and a message box counts as one.
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
         // LOG-04 / Pattern 4: attach Dispatcher hook now that Application.Current is valid.
         // AppDomain + UnobservedTask hooks were installed in Program.Main before App ctor.
@@ -48,6 +56,16 @@ public partial class App : Application
             "Deskbridge", "logs");
         Log.Logger = SerilogSetup.Configure(logRoot).CreateLogger();
 
+        ApplyTheme();
+
+        var services = new ServiceCollection();
+        ConfigureServices(services);
+        await StartAsync(services);
+        ShutdownMode = ShutdownMode.OnMainWindowClose;
+    }
+
+    internal static void ApplyTheme()
+    {
         ApplicationThemeManager.Apply(
             ApplicationTheme.Dark,
             WindowBackdropType.Mica,
@@ -59,19 +77,28 @@ public partial class App : Application
             Color.FromArgb(0xFF, 0x00, 0x7A, 0xCC),
             ApplicationTheme.Dark
         );
+    }
 
-        var services = new ServiceCollection();
-        ConfigureServices(services);
+    /// <summary>
+    /// Builds the services, loads the connections and opens the window. Separate from
+    /// <see cref="OnStartup"/> so the UI tests can replace what reaches outside the app.
+    /// </summary>
+    internal async Task StartAsync(IServiceCollection services)
+    {
         _serviceProvider = services.BuildServiceProvider();
+
+        var audit = _serviceProvider.GetRequiredService<AuditTrail>();
+        audit.Record(AuditAction.AppStarted);
+        if (Program.UpdatedTo is { } version) audit.Record(AuditAction.UpdateApplied, code: version);
 
         // Phase 21 (PERF-03): load connections off the UI thread before MainWindow is shown.
         // Sync Load() retained on JsonConnectionStore for benchmarks and tests; this awaited
         // path is the production startup load. Existing post-load steps (credential migration,
         // pipeline wiring, eager singletons, MainWindow.Show) run AFTER this await — order
         // preserved per D-04/D-05/D-06.
+        var connectionStore = _serviceProvider.GetRequiredService<IConnectionStore>();
         try
         {
-            var connectionStore = _serviceProvider.GetRequiredService<IConnectionStore>();
             await connectionStore.LoadAsync();
         }
         catch (Exception ex)
@@ -79,16 +106,7 @@ public partial class App : Application
             Log.Fatal(ex, "Failed to load connections during startup");
         }
 
-        // Credential Guard fix: migrate legacy TERMSRV/* entries to DESKBRIDGE/CONN/* targets.
-        // One-time idempotent migration -- skips connections that already have new-format credentials.
-        // Must run after IConnectionStore.LoadAsync() above (previously sync Load() inside the
-        // factory lambda) and before any connection attempts.
-        var credService = _serviceProvider.GetRequiredService<ICredentialService>();
-        if (credService is WindowsCredentialService winCredService)
-        {
-            var store = _serviceProvider.GetRequiredService<IConnectionStore>();
-            winCredService.MigrateFromTermsrv(store);
-        }
+        await CopyLegacyLoginsOnceAsync(connectionStore);
 
         // Wire stages into pipelines (must happen after container build)
         var connectPipeline = _serviceProvider.GetRequiredService<IConnectionPipeline>();
@@ -125,28 +143,28 @@ public partial class App : Application
         _ = _serviceProvider.GetRequiredService<SessionLockService>();
 
         var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
+        MainWindow = mainWindow;
+        mainWindow.DataTransfer = _serviceProvider.GetRequiredService<DataTransferActions>();
         mainWindow.Show();
+        Program.Instance?.OnShowRequested(() => Dispatcher.InvokeAsync(mainWindow.BringToFront));
 
-        // Phase 6 Plan 06-04 (SEC-02): resolve AppLockController AFTER Show() because
-        // the controller takes IHostContainerProvider (the MainWindow), and because
-        // it needs the visual tree realized before capturing children on the first
-        // EnsureLockedOnStartupAsync call. Controller subscribes to AppLockedEvent
-        // on the bus in its ctor, so resolving here also activates the fan-in.
+        // Phase 6 Plan 06-04 (SEC-02): resolved after the window because the window is its lock
+        // screen. Subscribes to AppLockedEvent in its ctor.
         var lockController = _serviceProvider.GetRequiredService<AppLockController>();
 
         // Phase 6.1: wire the LockController reference on MainWindow so the
         // RequireMasterPassword toggle can update it at runtime.
         mainWindow.LockController = lockController;
 
-        // Phase 7 Plan 07-04 (MIG-02): wire the import wizard factory on MainWindow
-        // so the settings panel import button can open the wizard.
-        mainWindow.SetImportWizardFactory(_serviceProvider.GetRequiredService<Func<ImportWizardDialog>>());
-
-        // Startup lock — fire-and-forget so OnStartup returns and the dispatcher
-        // can render the overlay. EnsureLockedOnStartupAsync handles both the
-        // returning-user (unlock mode) and first-run (setup mode) flows by
-        // reading IMasterPasswordService.IsMasterPasswordSet inside the VM.
+        // Locks before the first frame is drawn: the cover goes up inside this call.
         _ = lockController.EnsureLockedOnStartupAsync();
+
+        if (connectionStore.LoadProblem is { } problem)
+        {
+            _serviceProvider.GetRequiredService<ToastStackViewModel>().Push(
+                "Problem with your connections file", problem,
+                ControlAppearance.Caution, SymbolRegular.Warning24, duration: null);
+        }
 
         // Phase 7 Plan 07-01 (UPD-01): silent update check on startup.
         // Runs on a background thread; UpdateAvailableEvent marshals to UI
@@ -162,7 +180,26 @@ public partial class App : Application
         }
     }
 
-    private static void ConfigureServices(IServiceCollection services)
+    /// <summary>
+    /// Passwords from before version 1.1 lived in another place in Windows Credential Manager.
+    /// Once per installation, before the first connection.
+    /// </summary>
+    private async Task CopyLegacyLoginsOnceAsync(IConnectionStore connectionStore)
+    {
+        try
+        {
+            var settings = _serviceProvider!.GetRequiredService<IWindowStateService>();
+            if ((await settings.LoadAsync()).LegacyLoginsCopied) return;
+            _serviceProvider!.GetRequiredService<WindowsCredentialService>().CopyLegacyLogins(connectionStore);
+            await settings.UpdateAsync(s => s with { LegacyLoginsCopied = true });
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Copying logins from an older version failed; trying again at the next start");
+        }
+    }
+
+    internal static void ConfigureServices(IServiceCollection services)
     {
         // Core services
         services.AddSingleton<IEventBus, EventBus>();
@@ -170,6 +207,7 @@ public partial class App : Application
         // LOG-02 / LOG-03 audit logger — singleton (one writer per process so the
         // SemaphoreSlim guards monthly rotation across all bus consumers).
         services.AddSingleton<IAuditLogger, AuditLogger>();
+        services.AddSingleton<AuditTrail>();
         services.AddSingleton<IConnectionPipeline, ConnectionPipeline>();
         services.AddSingleton<IDisconnectPipeline, DisconnectPipeline>();
 
@@ -215,14 +253,18 @@ public partial class App : Application
         // Connection persistence and credentials
         // Phase 21 (PERF-03): factory just constructs — Load() moved out of DI graph
         // construction and into the awaited LoadAsync() call in OnStartup (D-04).
-        services.AddSingleton<IConnectionStore>(sp => new JsonConnectionStore());
-        services.AddSingleton<ICredentialService, WindowsCredentialService>();
+        services.AddSingleton<IConnectionStore>(sp =>
+            new AuditedConnectionStore(new JsonConnectionStore(), sp.GetRequiredService<AuditTrail>()));
+        services.AddSingleton<WindowsCredentialService>();
+        services.AddSingleton<ICredentialService>(sp => new AuditedCredentialService(
+            sp.GetRequiredService<WindowsCredentialService>(), sp.GetRequiredService<AuditTrail>()));
         services.AddSingleton<IConnectionQuery>(sp =>
             new ConnectionQueryService(sp.GetRequiredService<IConnectionStore>()));
 
         // WPF-UI services (for Phases 3+ and 6)
         services.AddSingleton<ISnackbarService, SnackbarService>();
         services.AddSingleton<IContentDialogService, ContentDialogService>();
+        services.AddSingleton<IDialogCoordinator, DialogCoordinator>();
 
         // Credential prompt dialog service — CredentialMode.Prompt shows a ContentDialog
         // for one-time credentials (not persisted to Credential Manager).
@@ -261,49 +303,20 @@ public partial class App : Application
         {
             var main = sp.GetRequiredService<MainWindowViewModel>();
             var tree = sp.GetRequiredService<ConnectionTreeViewModel>();
-            var connStore = sp.GetRequiredService<IConnectionStore>();
-            var importerFactory = sp.GetRequiredService<Func<ImportWizardDialog>>();
-            var contentDialog = sp.GetRequiredService<IContentDialogService>();
+            var transfer = sp.GetRequiredService<DataTransferActions>();
             return new CommandPaletteService(
                 newConnection: () => tree.NewConnectionCommand.ExecuteAsync(null),
                 openSettings: () =>
                 {
+                    main.IsFullscreen = false;
                     main.ActivePanelMode = PanelMode.Settings;
                     return Task.CompletedTask;
                 },
                 disconnectAll: () => main.DisconnectAllCommand.ExecuteAsync(null),
                 quickConnect: () => main.QuickConnectCommand.ExecuteAsync(null),
-                importConnections: async () =>
-                {
-                    var dialog = importerFactory();
-                    await dialog.ShowAsync();
-                },
-                exportJson: async () =>
-                {
-                    var dlg = new Microsoft.Win32.SaveFileDialog
-                    {
-                        Filter = "JSON Files (*.json)|*.json",
-                        FileName = "deskbridge-connections.json"
-                    };
-                    if (dlg.ShowDialog() == true)
-                    {
-                        var json = ConnectionExporter.ExportJson(connStore.GetAll(), connStore.GetGroups());
-                        await File.WriteAllTextAsync(dlg.FileName, json);
-                    }
-                },
-                exportCsv: async () =>
-                {
-                    var dlg = new Microsoft.Win32.SaveFileDialog
-                    {
-                        Filter = "CSV Files (*.csv)|*.csv",
-                        FileName = "deskbridge-connections.csv"
-                    };
-                    if (dlg.ShowDialog() == true)
-                    {
-                        var csv = ConnectionExporter.ExportCsv(connStore.GetAll(), connStore.GetGroups());
-                        await File.WriteAllTextAsync(dlg.FileName, csv);
-                    }
-                });
+                importConnections: transfer.ImportAsync,
+                exportJson: transfer.ExportJsonAsync,
+                exportCsv: transfer.ExportCsvAsync);
         });
 
         // CommandPaletteViewModel + CommandPaletteDialog are transient — one
@@ -349,33 +362,29 @@ public partial class App : Application
         // without holding a reference to IServiceProvider.
         services.AddTransient<Func<ImportWizardDialog>>(sp =>
             () => sp.GetRequiredService<ImportWizardDialog>());
+        services.AddSingleton<DataTransferActions>();
 
         // ---- Phase 6 Plan 06-04: app security (SEC-01..SEC-05) ----
         //
         // IMasterPasswordService singleton: single writer to auth.json. The service
         // takes a directory path — we resolve the %AppData%/Deskbridge root once.
-        services.AddSingleton<IMasterPasswordService>(_ =>
+        services.AddSingleton<IMasterPasswordService>(sp => new AuditedMasterPasswordService(
             new MasterPasswordService(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "Deskbridge")));
+                "Deskbridge")),
+            sp.GetRequiredService<AuditTrail>()));
 
-        // LockOverlayViewModel + LockOverlayDialog are transient — a fresh VM +
-        // dialog per lock event so the password field starts blank and IsFirstRun
-        // is recomputed from IMasterPasswordService.IsMasterPasswordSet() each time.
+        // A fresh view model each time the app locks, so the fields start empty and "choose a
+        // password" or "enter it" is decided anew.
         services.AddTransient<LockOverlayViewModel>();
-        services.AddTransient<LockOverlayDialog>();
-        services.AddTransient<Func<LockOverlayDialog>>(sp =>
-            () => sp.GetRequiredService<LockOverlayDialog>());
+        services.AddSingleton<Func<LockOverlayViewModel>>(sp => sp.GetRequiredService<LockOverlayViewModel>);
 
         // Idle-timer + session-switch services are singletons — they own a
         // DispatcherTimer + InputManager subscription + SystemEvents subscription
         // that must live for the process lifetime. App.OnStartup eager-resolves both
         // so the subscriptions land before the user can interact with the window.
         //
-        // NOTE: SecuritySettingsRecord is passed by VALUE — changes made through the
-        // settings panel at runtime do NOT automatically update the IdleLockService
-        // interval. A restart picks up the new interval. A future plan could add a
-        // "settings changed" bus event to hot-reload without restart.
+        // Both follow later changes in Settings through SecuritySettingsChangedEvent.
         services.AddSingleton<IdleLockService>(sp =>
         {
             var bus = sp.GetRequiredService<IEventBus>();
@@ -386,20 +395,9 @@ public partial class App : Application
             var settings = windowState.LoadAsync().GetAwaiter().GetResult();
             return new IdleLockService(bus, settings.Security);
         });
-        services.AddSingleton<SessionLockService>(sp =>
-        {
-            var windowState = sp.GetRequiredService<IWindowStateService>();
-            var settings = windowState.LoadAsync().GetAwaiter().GetResult();
-            return new SessionLockService(
-                sp.GetRequiredService<IEventBus>(),
-                requireMasterPassword: settings.Security.RequireMasterPassword);
-        });
+        services.AddSingleton<SessionLockService>();
 
-        // AppLockController: singleton factory that takes the MainWindow (as
-        // IHostContainerProvider) — resolved at service-build time, so the
-        // controller sees the already-constructed window. The controller
-        // subscribes to AppLockedEvent in its ctor; ALL lock triggers (bus
-        // events + Ctrl+L direct call + startup) fan in here.
+        // AppLockController: every way of locking ends up here. MainWindow is its lock screen.
         services.AddSingleton<AppLockController>(sp =>
         {
             var windowState = sp.GetRequiredService<IWindowStateService>();
@@ -407,11 +405,9 @@ public partial class App : Application
             return new AppLockController(
                 sp.GetRequiredService<IAppLockState>(),
                 sp.GetRequiredService<IEventBus>(),
-                sp.GetRequiredService<IContentDialogService>(),
                 sp.GetRequiredService<IAuditLogger>(),
-                sp.GetRequiredService<Func<LockOverlayDialog>>(),
+                sp.GetRequiredService<Func<LockOverlayViewModel>>(),
                 sp.GetRequiredService<MainWindow>(),
-                sp.GetRequiredService<IMasterPasswordService>(),
                 requireMasterPassword: settings.Security.RequireMasterPassword);
         });
 
@@ -421,7 +417,7 @@ public partial class App : Application
         // IWindowStateService ctor param is resolved (DI's default binder ignores
         // optional ref-type params with a null default). AppLockController is NOT
         // passed to the VM to avoid a DI cycle (controller takes MainWindow as
-        // IHostContainerProvider which takes this VM as DataContext). The LockApp
+        // ILockScreen, which takes this VM as DataContext). The LockApp
         // command publishes on the bus — AppLockController subscribes.
         services.AddSingleton<ViewModels.MainWindowViewModel>(sp => new ViewModels.MainWindowViewModel(
             sp.GetRequiredService<ViewModels.ConnectionTreeViewModel>(),
@@ -469,12 +465,18 @@ public partial class App : Application
             sp.GetRequiredService<IWindowStateService>(),
             sp.GetRequiredService<IAppLockState>(),
             sp.GetRequiredService<Func<CommandPaletteDialog>>(),
+            sp.GetRequiredService<IDialogCoordinator>(),
             sp.GetRequiredService<Func<ChangePasswordDialog>>(),
             sp.GetRequiredService<IMasterPasswordService>()));
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        if (_serviceProvider?.GetService<AuditTrail>() is { } audit)
+        {
+            audit.Record(AuditAction.AppClosed);
+            audit.FlushAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+        }
         _serviceProvider?.Dispose();
         base.OnExit(e);
     }
