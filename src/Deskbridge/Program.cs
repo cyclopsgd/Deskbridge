@@ -15,7 +15,11 @@ public static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        var name = SingleInstance.NameForCurrentUser();
         VelopackApp.Build()
+            // A downloaded update is installed at the next start, and installing ends every running
+            // Deskbridge. When one is open this start only shows it, so its sessions must survive.
+            .SetAutoApplyOnStartup(!SingleInstance.IsRunning(name))
             .OnBeforeUninstallFastCallback(_ => UninstallCleanup.Run(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "Deskbridge")))
@@ -27,7 +31,6 @@ public static class Program
         // is valid.
         CrashHandler.Install();
 
-        var name = SingleInstance.NameForCurrentUser();
         var wait = args.Contains(SingleInstance.RestartArgument) ? TimeSpan.FromSeconds(30) : TimeSpan.Zero;
         Instance = SingleInstance.TryStart(name, wait);
         if (Instance is null)

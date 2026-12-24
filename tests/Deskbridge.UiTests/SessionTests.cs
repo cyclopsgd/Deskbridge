@@ -188,7 +188,7 @@ public sealed class SessionTests
 
         await Ui.Until(() => ui.Server.Sessions.Count(s => s.IsConnected) == 2, "both sessions");
         await ui.Settle();
-        ui.Server.Sessions.Select(s => (s.Context!.Connection.Username, s.Context.ResolvedPassword))
+        ui.Server.Sessions.Select(s => (s.Context!.Connection.Username, s.Password))
             .Should().Equal(("alice", "secret"), ("bob", "secret"));
         ui.Credentials.GetForConnection(ui.Connection("one")).Should().BeNull();
         ui.Credentials.GetForConnection(ui.Connection("two"))!.Password.Should().Be("secret");

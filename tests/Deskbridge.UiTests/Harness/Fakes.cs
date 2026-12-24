@@ -23,6 +23,9 @@ public sealed class FakeSession : IProtocolHost, ISessionView
     public bool IsConnected { get; private set; }
     public bool IsDisposed => _view is null;
     public ConnectionContext? Context { get; private set; }
+
+    /// <summary>What it signed in with. Like the real session, it clears the one it was given.</summary>
+    public string? Password { get; private set; }
     public int LastExtendedDisconnectReason { get; private set; }
     public WindowsFormsHost Host => _view ?? throw new ObjectDisposedException(nameof(FakeSession));
 
@@ -36,6 +39,8 @@ public sealed class FakeSession : IProtocolHost, ISessionView
     public async Task ConnectAsync(ConnectionContext context)
     {
         Context = context;
+        Password = context.ResolvedPassword;
+        context.ResolvedPassword = null;
         ServerResponded?.Invoke(this, EventArgs.Empty);
         await _server.Answer(context);
         ObjectDisposedException.ThrowIf(IsDisposed, this);

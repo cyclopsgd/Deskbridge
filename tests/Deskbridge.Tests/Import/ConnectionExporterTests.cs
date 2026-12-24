@@ -173,6 +173,19 @@ public class ConnectionExporterTests
         lines.Length.Should().Be(4);
     }
 
+    [Fact]
+    public void ExportCsv_WritesEveryColumn()
+    {
+        var connection = new ConnectionModel
+        {
+            Name = "one", Hostname = "one.lab", Port = 3390, Username = "bob", Domain = "LAB", Notes = "in rack 4",
+        };
+
+        var row = ConnectionExporter.ExportCsv([connection], []).Split('\n')[1].TrimEnd('\r');
+
+        row.Should().Be("one,one.lab,3390,bob,LAB,Rdp,,in rack 4");
+    }
+
     // Test 7: ExportCsv includes folder path as string column (e.g., "Production/Web Servers")
     [Fact]
     public void ExportCsv_IncludesFolderPath()

@@ -28,7 +28,11 @@ public sealed class MissingPasswordTests : IDisposable
     {
         public string Name => "Connect";
         public int Order => 300;
-        public Task<PipelineResult> ExecuteAsync(ConnectionContext context) => Task.FromResult(new PipelineResult(success));
+        public Task<PipelineResult> ExecuteAsync(ConnectionContext context)
+        {
+            context.ResolvedPassword = null;  // as the real session does once it has used it
+            return Task.FromResult(new PipelineResult(success));
+        }
     }
 
     private ConnectionModel Saved(CredentialMode mode)
@@ -66,6 +70,22 @@ public sealed class MissingPasswordTests : IDisposable
 
         _prompt.ClearReceivedCalls();
         (await Connect(_store.GetById(connection.Id)!)).Success.Should().BeTrue();
+        await _prompt.DidNotReceiveWithAnyArgs().PromptAsync(default!);
+    }
+
+    [Theory]
+    [InlineData("alice", "alice")]
+    [InlineData(null, "bob")]
+    public async Task Inherit_WithNothingToInherit_UsesTheConnectionsOwnLogin(string? user, string expected)
+    {
+        var connection = Saved(CredentialMode.Inherit);
+        connection.Username = user;
+        _credentials.StoreForConnection(connection, "bob", "LAB", "secret");
+        var ctx = new ConnectionContext { Connection = connection };
+
+        await new ResolveCredentialsStage(_credentials, _store, _bus, NullLogger<ResolveCredentialsStage>.Instance, _prompt).ExecuteAsync(ctx);
+
+        (ctx.Connection.Username, ctx.ResolvedPassword).Should().Be((expected, "secret"));
         await _prompt.DidNotReceiveWithAnyArgs().PromptAsync(default!);
     }
 

@@ -50,6 +50,8 @@ public partial class ConnectionEditorViewModel : ObservableObject
     [ObservableProperty]
     public partial Guid? GroupId { get; set; }
 
+    partial void OnGroupIdChanged(Guid? value) => ComputeInheritedFromMessage();
+
     [ObservableProperty]
     public partial ObservableCollection<GroupDisplayItem> AvailableGroups { get; set; } = [];
 

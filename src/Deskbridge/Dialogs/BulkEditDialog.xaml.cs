@@ -63,12 +63,10 @@ public partial class BulkEditDialog : ContentDialog
         if (button == ContentDialogButton.Primary)
         {
             // Not IsPrimaryButtonEnabled: WPF-UI hides a disabled button and makes Enter cancel.
-            if (!_viewModel.CanApply || !_viewModel.Validate())
+            if (_viewModel.FindProblem() is { } problem)
             {
                 // Validation failure: show the message and keep the dialog open (do NOT call base).
-                ValidationMessage.Text = _viewModel.CanApply
-                    ? "Enter a valid port (1-65535) and a non-empty hostname for the fields you've enabled."
-                    : "Tick the fields you want to change.";
+                ValidationMessage.Text = problem;
                 ValidationMessage.Visibility = Visibility.Visible;
                 return;
             }

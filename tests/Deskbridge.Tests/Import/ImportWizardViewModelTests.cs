@@ -104,6 +104,7 @@ public class ImportWizardViewModelTests
             bus: bus,
             audit: audit,
             executor: executor,
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
     }
 
@@ -140,6 +141,7 @@ public class ImportWizardViewModelTests
             bus: Substitute.For<IEventBus>(),
             audit: Substitute.For<IAuditLogger>(),
             executor: new Deskbridge.Core.Services.MRemoteNGImportExecutor(),
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
 
         // Force no importer selected
@@ -443,6 +445,7 @@ public class ImportWizardViewModelTests
             bus: Substitute.For<IEventBus>(),
             audit: Substitute.For<IAuditLogger>(),
             executor: new Deskbridge.Core.Services.MRemoteNGImportExecutor(),
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
 
         using var stream = EmptyStream();

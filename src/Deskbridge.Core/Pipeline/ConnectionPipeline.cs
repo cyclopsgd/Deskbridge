@@ -30,12 +30,19 @@ public sealed class ConnectionPipeline : IConnectionPipeline
     // is the one the store saves to disk, so writing to it would overwrite the person's settings.
     private async Task<PipelineResult> RunAsync(ConnectionContext context)
     {
-        foreach (var stage in _stages.OrderBy(s => s.Order))
+        try
         {
-            var result = await stage.ExecuteAsync(context);
-            if (!result.Success)
-                return result;
+            foreach (var stage in _stages.OrderBy(s => s.Order))
+            {
+                var result = await stage.ExecuteAsync(context);
+                if (!result.Success)
+                    return result;
+            }
+            return new PipelineResult(true);
         }
-        return new PipelineResult(true);
+        finally
+        {
+            context.ResolvedPassword = context.PasswordToRemember = null;
+        }
     }
 }

@@ -23,11 +23,10 @@ public class MRemoteNGImportExecutor : IImportExecutor
 
         // Two entries for one server on the same port, say one per user, are both kept when they
         // are in the file. A duplicate is one that was in the list before the import. When
-        // replacing, each is replaced once, by the entry with the same name if there is one.
+        // replacing, each is replaced once; see FindReplaced.
         var existing = request.ExistingConnections
             .Where(c => !string.IsNullOrEmpty(c.Hostname))
             .ToLookup(c => Address(c.Hostname, c.Port), StringComparer.OrdinalIgnoreCase);
-        var replaced = new HashSet<Guid>();
 
         var connectionsToSave = new List<ConnectionModel>();
         var groupsToSave = new List<ConnectionGroup>();
@@ -51,6 +50,7 @@ public class MRemoteNGImportExecutor : IImportExecutor
             .ToDictionary(g => g.Key, g => g.Max());
         foreach (var group in groupsToSave) group.SortOrder = SortOrderFor(group.ParentGroupId);
         var skippedFrom = new List<Guid?>();
+        var replaces = request.Duplicates == DuplicateAction.Overwrite ? FindReplaced(flatItems.Select(i => i.Node), existing) : [];
 
         int imported = 0, skipped = 0, renamed = 0;
         int processed = 0;
@@ -87,11 +87,8 @@ public class MRemoteNGImportExecutor : IImportExecutor
                     continue;
                 }
 
-                var old = request.Duplicates != DuplicateAction.Overwrite ? null
-                    : duplicates.Where(d => !replaced.Contains(d.Id)).OrderByDescending(d => d.Name == node.Name).FirstOrDefault();
-                if (old is not null)
+                if (replaces.TryGetValue(node, out var old))
                 {
-                    replaced.Add(old.Id);
                     connectionsToSave.Add(Replace(old, node, groupId));
                 }
                 else
@@ -146,6 +143,35 @@ public class MRemoteNGImportExecutor : IImportExecutor
             if (!lastInGroup.TryGetValue(key, out var last)) return 0;
             return lastInGroup[key] = last + 10;
         }
+    }
+
+    /// <summary>
+    /// Which connection in the list each one from the file replaces. The same name counts most and
+    /// then the same user; what is left is matched last, so it can't take another one's place.
+    /// </summary>
+    private static Dictionary<ImportedNode, ConnectionModel> FindReplaced(
+        IEnumerable<ImportedNode> nodes, ILookup<string, ConnectionModel> existing)
+    {
+        var candidates = nodes.Where(n => n.Protocol == Protocol.Rdp && n.Name is not null && !string.IsNullOrWhiteSpace(n.Hostname)).ToList();
+        var result = new Dictionary<ImportedNode, ConnectionModel>(ReferenceEqualityComparer.Instance);
+        var taken = new HashSet<Guid>();
+        Func<ImportedNode, ConnectionModel, bool>[] rounds =
+        [
+            (node, old) => old.Name == node.Name,
+            (node, old) => string.Equals(old.Username ?? "", node.Username ?? "", StringComparison.OrdinalIgnoreCase),
+            (_, _) => true,
+        ];
+        foreach (var matches in rounds)
+        {
+            foreach (var node in candidates.Where(n => !result.ContainsKey(n)))
+            {
+                var old = existing[Address(node.Hostname!, node.Port)].FirstOrDefault(o => !taken.Contains(o.Id) && matches(node, o));
+                if (old is null) continue;
+                taken.Add(old.Id);
+                result[node] = old;
+            }
+        }
+        return result;
     }
 
     private static HashSet<Guid> WithParents(IEnumerable<Guid?> groupIds, List<ConnectionGroup> groups)

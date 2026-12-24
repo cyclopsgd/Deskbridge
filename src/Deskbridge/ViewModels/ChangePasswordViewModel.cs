@@ -50,6 +50,12 @@ public partial class ChangePasswordViewModel : ObservableObject
         ErrorMessage = null;
         IsSuccess = false;
 
+        if (LockOverlayViewModel.WaitMessage(_masterPassword) is { } wait)
+        {
+            ErrorMessage = wait;
+            return;
+        }
+
         // Validate current
         if (!_masterPassword.VerifyMasterPassword(CurrentPassword))
         {

@@ -36,6 +36,7 @@ public sealed class ImportSeverityTests
             bus: Substitute.For<IEventBus>(),
             audit: Substitute.For<IAuditLogger>(),
             executor: executor,
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
     }
 

@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Events;
 using Deskbridge.Core.Models;
+using Deskbridge.Core.Services;
 using Wpf.Ui.Controls;
 
 namespace Deskbridge.ViewModels;
@@ -26,6 +27,7 @@ public partial class ImportWizardViewModel : ObservableObject
     private readonly IEventBus _bus;
     private readonly IAuditLogger _audit;
     private readonly IImportExecutor _executor;
+    private readonly ICredentialService _credentials;
 
     /// <summary>
     /// Delegate for opening a file dialog. Injected for testability --
@@ -46,6 +48,7 @@ public partial class ImportWizardViewModel : ObservableObject
         IEventBus bus,
         IAuditLogger audit,
         IImportExecutor executor,
+        ICredentialService credentials,
         Func<string, string?>? fileBrowser = null)
     {
         _importers = importers;
@@ -53,6 +56,7 @@ public partial class ImportWizardViewModel : ObservableObject
         _bus = bus;
         _audit = audit;
         _executor = executor;
+        _credentials = credentials;
         _fileBrowser = fileBrowser;
 
         AvailableImporters = importers;
@@ -495,6 +499,7 @@ public partial class ImportWizardViewModel : ObservableObject
 
             // 6. Single SaveBatch (D-02)
             _store.SaveBatch(result.ConnectionsToSave, result.GroupsToSave);
+            RemovePasswordsOfOthers(result.ConnectionsToSave);
             _bus.Publish(new ConnectionDataChangedEvent());
             _bus.Publish(new ConnectionImportedEvent(ImportedCount, SelectedImporter.SourceName));
 
@@ -575,6 +580,21 @@ public partial class ImportWizardViewModel : ObservableObject
     {
         if (item.IsChecked == true && item is { Type: ImportNodeType.Connection, IsSupported: true }) return true;
         return item.Children.Any(HasCheckedItem);
+    }
+
+    private void RemovePasswordsOfOthers(IEnumerable<ConnectionModel> connections)
+    {
+        foreach (var connection in connections)
+        {
+            try
+            {
+                StoredLogin.RemoveIfForSomebodyElse(_credentials, connection);
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Error(ex, "The old password of connection {ConnectionId} could not be removed", connection.Id);
+            }
+        }
     }
 }
 

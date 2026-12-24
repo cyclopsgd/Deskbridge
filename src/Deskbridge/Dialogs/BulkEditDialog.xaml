@@ -132,8 +132,7 @@
             <!-- Explicit ItemTemplate avoids the "- - -" SelectionBoxItem glyph trap -->
             <ComboBox Grid.Row="5" Grid.Column="2"
                 ItemsSource="{Binding AvailableGroups}"
-                SelectedValue="{Binding GroupField.Value}"
-                SelectedValuePath="Id"
+                SelectedItem="{Binding GroupField.Value}"
                 IsEnabled="{Binding IsGroupEnabled}"
                 Margin="0,0,0,8">
                 <ComboBox.ItemTemplate>

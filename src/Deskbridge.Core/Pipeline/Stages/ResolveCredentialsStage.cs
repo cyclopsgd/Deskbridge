@@ -107,7 +107,8 @@ public sealed class ResolveCredentialsStage(
         }
 
         ApplyCredential(ctx, entered.Login);
-        ctx.RememberLogin = entered.Remember && ctx.Connection.CredentialMode != CredentialMode.Prompt;
+        if (entered.Remember && ctx.Connection.CredentialMode != CredentialMode.Prompt)
+            ctx.PasswordToRemember = entered.Login.Password;  // Do NOT log
         log.LogInformation("Credentials provided via prompt for {Hostname}", ctx.Connection.Hostname);
         return new PipelineResult(true);
     }

@@ -74,6 +74,7 @@ public sealed class PasswordLeakTests
         {
             Connection = connection,
             ResolvedPassword = TestPassword,
+            PasswordToRemember = TestPassword,
         };
         var ctxJson = JsonSerializer.Serialize(ctx);
         ctxJson.Should().NotContain(TestPassword,

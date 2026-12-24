@@ -98,7 +98,7 @@ public partial class BulkEditViewModel : ObservableObject
         CredentialModeField = BuildField(m => m.CredentialMode, CredentialMode.Inherit);
         UsernameField = BuildField(m => m.Username, (string?)null);
         DomainField = BuildField(m => m.Domain, (string?)null);
-        GroupField = BuildField(m => m.GroupId, (Guid?)null);
+        GroupField = BuildField(m => m.GroupId, null, id => AvailableGroups.FirstOrDefault(g => g.Id == id), (GroupDisplayItem?)null);
         WarnField = BuildField(m => m.AuthenticationLevel != 0, true, warn => warn, true);
         CredentialModeField.PropertyChanged += (_, _) => OnPropertyChanged(nameof(RemovesPasswords));
     }
@@ -130,7 +130,9 @@ public partial class BulkEditViewModel : ObservableObject
     public BulkEditField<CredentialMode> CredentialModeField { get; }
     public BulkEditField<string?> UsernameField { get; }
     public BulkEditField<string?> DomainField { get; }
-    public BulkEditField<Guid?> GroupField { get; }
+
+    /// <summary>The item rather than its id: no choice yet and "no group" are different things.</summary>
+    public BulkEditField<GroupDisplayItem?> GroupField { get; }
 
     /// <summary>Whether to warn before connecting to a server that can't be verified.</summary>
     public BulkEditField<bool> WarnField { get; }
@@ -196,23 +198,14 @@ public partial class BulkEditViewModel : ObservableObject
         || IsUsernameEnabled || IsDomainEnabled || IsGroupEnabled || IsWarnEnabled;
 
     /// <summary>
-    /// Pure, no-throw validation gate (T-23-03). Returns false when an ENABLED field has an
-    /// invalid value: Port outside 1..65535, or whitespace/empty Hostname. Unchecked fields
-    /// are ignored. Mirrors the SaveConnectionFromQuickEdit port-range shape.
+    /// What is wrong with the enabled fields, in words, or null when they can be applied.
     /// </summary>
-    public bool Validate()
-    {
-        if (IsPortEnabled)
-        {
-            if (!int.TryParse(PortField.Value, out var port) || port < 1 || port > 65535)
-                return false;
-        }
-
-        if (IsHostnameEnabled && string.IsNullOrWhiteSpace(HostnameField.Value))
-            return false;
-
-        return true;
-    }
+    public string? FindProblem() =>
+        !CanApply ? "Tick the fields you want to change."
+        : IsHostnameEnabled && string.IsNullOrWhiteSpace(HostnameField.Value) ? "Enter a hostname."
+        : IsPortEnabled && !(int.TryParse(PortField.Value, out var port) && port is >= 1 and <= 65535) ? "The port must be a number between 1 and 65535."
+        : IsGroupEnabled && GroupField.Value is null ? "Choose a group."
+        : null;
 
     /// <summary>
     /// Writes ONLY the enabled fields to every selected connection and returns the mutated list.
@@ -250,7 +243,7 @@ public partial class BulkEditViewModel : ObservableObject
                 (model.Username, model.Domain) = StoredLogin.Clean(model.Username, model.Domain);
 
             if (IsGroupEnabled)
-                model.GroupId = GroupField.Value;
+                model.GroupId = GroupField.Value?.Id;
 
             if (IsWarnEnabled)
                 model.AuthenticationLevel = WarnField.Value ? 2u : 0u;

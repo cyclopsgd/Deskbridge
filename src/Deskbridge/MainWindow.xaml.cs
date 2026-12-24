@@ -387,6 +387,8 @@ public partial class MainWindow : FluentWindow, ILockScreen
             return;
         }
 
+        FinishTyping();
+
         // NOTF-04: first invocation — save window state synchronously BEFORE kicking off
         // the async shutdown path. Protects against a crash during CloseAllAsync leaving
         // settings.json unchanged from the previous session. Redundant write on the second
@@ -834,6 +836,24 @@ public partial class MainWindow : FluentWindow, ILockScreen
     }
 
     /// <summary>
+    /// Fields outside dialogs save when the person leaves them. Closing the window is leaving too,
+    /// but WPF does not tell the field.
+    /// </summary>
+    private void FinishTyping()
+    {
+        try
+        {
+            _connectionTreeControl.CommitQuickEdit();
+            if (System.Windows.Input.Keyboard.FocusedElement is DependencyObject focused)
+                System.Windows.Input.FocusManager.SetFocusedElement(System.Windows.Input.FocusManager.GetFocusScope(focused), null);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "Saving what was being typed failed");
+        }
+    }
+
+    /// <summary>
     /// The "Require password or PIN" switch. Turning it off asks for the current password first,
     /// and nothing is saved until it was right. Turning it on without a password opens the lock
     /// screen, which asks for one.
@@ -886,11 +906,12 @@ public partial class MainWindow : FluentWindow, ILockScreen
             return prompt;
         });
         if (result != ContentDialogResult.Primary || prompt is null) return false;
+        var wait = LockOverlayViewModel.WaitMessage(passwords);
         if (passwords.VerifyMasterPassword(prompt.EnteredPassword)) return true;
 
         ViewModel.ToastStack.Push(
             isPin ? "Wrong PIN" : "Wrong password",
-            "Protection is still on.",
+            wait ?? "Protection is still on.",
             ControlAppearance.Danger,
             SymbolRegular.ErrorCircle24,
             TimeSpan.FromSeconds(5));

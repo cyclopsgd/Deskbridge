@@ -111,6 +111,7 @@ public sealed class ImportWizardViewModelImportProgressTests
             bus: bus,
             audit: audit,
             executor: executor,
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
     }
 

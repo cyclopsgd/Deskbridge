@@ -66,6 +66,25 @@ public sealed class StoredLoginTests
         without.Username.Should().BeNull("the connection in use only changes when saving worked");
     }
 
+    [Theory]
+    [InlineData("alice", null, true)]
+    [InlineData("bob", "OTHER", true)]
+    [InlineData(@"OTHER\bob", null, true)]
+    [InlineData("BOB", "corp", false)]
+    [InlineData("bob", null, false)]
+    [InlineData(@"CORP\bob", null, false)]
+    [InlineData(null, null, false)]
+    public void RemoveIfForSomebodyElse_OnlyRemovesThePasswordOfAnotherAccount(string? user, string? domain, bool removed)
+    {
+        var connection = Own(user, domain);
+        _credentials.GetForConnection(connection).Returns(new NetworkCredential("bob", "secret", "CORP"));
+        _credentials.When(c => c.DeleteForConnection(connection)).Do(_ => _credentials.GetForConnection(connection).Returns((NetworkCredential?)null));
+
+        StoredLogin.RemoveIfForSomebodyElse(_credentials, connection);
+
+        _credentials.Received(removed ? 1 : 0).DeleteForConnection(connection);
+    }
+
     [Fact]
     public void Remove_WhenWindowsKeepsThePassword_Throws()
     {

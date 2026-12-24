@@ -50,6 +50,21 @@ public static class StoredLogin
         if (filled.Count > 0) store.SaveBatch(filled, []);
     }
 
+    /// <summary>
+    /// Removes the saved password when the connection now signs in as somebody else, which an
+    /// import can do. The old password would only be refused, and that can lock the account.
+    /// </summary>
+    public static void RemoveIfForSomebodyElse(ICredentialService credentials, ConnectionModel connection)
+    {
+        if (connection.CredentialMode == CredentialMode.Prompt || string.IsNullOrWhiteSpace(connection.Username)) return;
+        if (credentials.GetForConnection(connection) is not { UserName.Length: > 0 } saved) return;
+        var (username, domain) = Clean(connection.Username, connection.Domain);
+        if (Same(saved.UserName, username) && (string.IsNullOrEmpty(domain) || string.IsNullOrEmpty(saved.Domain) || Same(saved.Domain, domain))) return;
+        Remove(credentials, connection);
+
+        static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Removes the saved password. Throws when it is still there afterwards.</summary>
     public static void Remove(ICredentialService credentials, ConnectionModel connection)
     {

@@ -196,6 +196,36 @@ public sealed class RowTests
     });
 
     [Fact]
+    public Task RenamingAFolderWhileSearching_Stays() => Run(async ui =>
+    {
+        ui.Tree.SearchText = "front";
+        await Ui.Until(() => ui.Rows().SequenceEqual(["Web", "front"]), "the search");
+        await ui.MouseClick(ui.Row("Web"));
+        var name = ui.Field<TextBox>("GroupNameTextBox");
+        await ui.Type(name, "Websites");
+        await ui.Press(Key.Enter, on: name);
+
+        ui.Tree.SearchText = "";
+        await ui.Settle();
+
+        ui.Rows().Should().Contain("Websites").And.NotContain("Web");
+    });
+
+    [Fact]
+    public Task ANewConnectionInAFolderWithALogin_SaysWhereTheLoginComesFrom() => Run(async ui =>
+    {
+        ui.Credentials.StoreForGroup(ui.Store.GetGroups().Single(g => g.Name == "Web").Id, "alice", null, "secret");
+
+        await ui.Menu("Web", "New Connection");
+        var editor = (ConnectionEditorViewModel)(await ui.WaitForDialog<ConnectionEditorDialog>()).DataContext;
+        editor.InheritedFromMessage.Should().Contain("from Web");
+
+        editor.GroupId = ui.Store.GetGroups().Single(g => g.Name == "Lab").Id;
+        editor.InheritedFromMessage.Should().Contain("No parent group");
+        await ui.Click("Cancel");
+    });
+
+    [Fact]
     public Task EscapeInAQuickEdit_PutsTheOldTextBack() => Run(async ui =>
     {
         await ui.MouseClick(ui.Row("jump"));

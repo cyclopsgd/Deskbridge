@@ -20,7 +20,8 @@ public sealed class DataTransferActions(
     IDialogCoordinator dialogs,
     Func<ImportWizardDialog> importWizard,
     ToastStackViewModel toasts,
-    AuditTrail audit)
+    AuditTrail audit,
+    IAppLockState lockState)
 {
     public async Task ImportAsync()
     {
@@ -65,6 +66,13 @@ public sealed class DataTransferActions(
         string path, Encoding encoding,
         Func<IReadOnlyList<ConnectionModel>, IReadOnlyList<ConnectionGroup>, string> export)
     {
+        // Windows' own "Save as" window stays usable when the app locks while it is open.
+        if (lockState.IsLocked)
+        {
+            Failed("Not exported", "Deskbridge was locked in the meantime.");
+            return;
+        }
+
         var connections = store.GetAll();
         await File.WriteAllTextAsync(path, export(connections, store.GetGroups()), encoding);
         audit.Record(AuditAction.ConnectionsExported);

@@ -29,6 +29,8 @@ public sealed class QuickConnectTargetTests
     [InlineData(":3389")]
     [InlineData("a:b:c")]
     [InlineData("[::1")]
+    [InlineData("[::1]x")]
+    [InlineData("[::1x:3389")]
     [InlineData("[server]:3389")]
     public void Parse_RejectsWhatCannotBeAServer(string? text) => QuickConnectTarget.Parse(text).Should().BeNull();
 

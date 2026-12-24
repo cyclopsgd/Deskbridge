@@ -724,6 +724,8 @@ public partial class ConnectionTreeViewModel : ObservableObject
                 ParentGroupId = saved.ParentGroupId,
                 SortOrder = saved.SortOrder,
             });
+            // While searching, the list shows copies of the folders.
+            if (FindItemById(_fullTree, saved.Id) is { } original) original.Name = name;
             return true;
         }
         catch (Exception ex)
@@ -788,7 +790,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
     {
         var vm = _serviceProvider.GetRequiredService<ConnectionEditorViewModel>();
         vm.Initialize();
-        if (defaultGroupId is not null) vm.GroupId = defaultGroupId;
+        vm.GroupId = defaultGroupId;
         await ShowConnectionEditorAsync(vm);
     });
 
@@ -1022,7 +1024,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
             // Boundary: projected == threshold does NOT warn; projected == threshold + 1 warns.
             // Nothing new to open (all members already open) → skip the dialog entirely and just
             // run the switch-to loop below.
-            if (toOpen > 0 && bulk.ConfirmBeforeBulkOperations && projected > bulk.GdiWarningThreshold)
+            if (toOpen > 0 && bulk.ConfirmBeforeBulkOperations && bulk.GdiWarningThreshold > 0 && projected > bulk.GdiWarningThreshold)
             {
                 var result = await _dialogs.TryShowAsync(
                     host => new BulkConnectConfirmDialog(host, toOpen, bulk.GdiWarningThreshold));

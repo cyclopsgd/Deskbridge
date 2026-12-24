@@ -13,6 +13,20 @@ public sealed class StartupTests
         return Task.CompletedTask;
     });
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("damaged {", false)]
+    public Task PasswordsOfAnOldVersion_AreOnlyLookedForOnce_ButNotWithoutTheList(string? file, bool done) => Ui.Run(
+        o => o.PrepareFolder = folder =>
+        {
+            if (file is not null) File.WriteAllText(Path.Combine(folder, "connections.json"), file);
+        },
+        ui =>
+        {
+            ui.SettingsOnDisk().LegacyLoginsCopied.Should().Be(done);
+            return Task.CompletedTask;
+        });
+
     [Fact]
     public Task SavedConnections_AreInTheList() => Ui.Run(
         o => o.Connections.AddRange([Server("web-02"), Server("web-01")]),

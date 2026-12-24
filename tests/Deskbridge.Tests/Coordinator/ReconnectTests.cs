@@ -120,6 +120,7 @@ public sealed class ReconnectTests
         s.Settle();
 
         s.Coordinator.CancelReconnect(server.Id);
+        s.Log.Should().Equal("overlay closed");
         s.Tick();
         s.Tick();
 
@@ -181,6 +182,128 @@ public sealed class ReconnectTests
         s.Attempts(server).Should().Be(1);
         s.Log.Should().Equal("ask");
         s.Overlays[0].ManualReason.Should().Be("Wrong password");
+    });
+
+    [Fact]
+    public void ARetryRefusedForAReasonOnlyTheExtendedCodeTells_StopsTheOthers() => Run(s =>
+    {
+        const int replacedByOther = 5;
+        var server = Server();
+        var host = s.Open(server);
+        s.Pipeline.ReconnectAsync(server, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            s.Bus.Publish(new ConnectionFailedEvent(server, "replaced", new RdpConnectFailedException(3, "replaced", replacedByOther))
+            {
+                IsReconnectAttempt = true,
+            });
+            return new PipelineResult(false, "replaced");
+        });
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        s.Tick();
+        s.Tick();
+
+        s.Attempts(server).Should().Be(1);
+    });
+
+    [Fact]
+    public void ASessionThatComesBackAndDropsAtOnce_IsNotTriedForever() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        s.Pipeline.ReconnectAsync(server, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            host = s.Open(server);
+            return new PipelineResult(true);
+        });
+
+        for (var i = 0; i < 30; i++)
+        {
+            s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+            s.Settle();
+            s.Tick();
+        }
+
+        s.Attempts(server).Should().Be(RdpReconnectCoordinator.MaxAttempts);
+        s.Log[^1].Should().Be("ask");
+    });
+
+    [Fact]
+    public void AfterAFailedRetry_TheNextOneIsNotTakenForADuplicate() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        List<IProtocolHost> hosts = [];
+        List<HostCreatedEvent> created = [];
+        s.Pipeline.ReconnectAsync(server, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            var next = Substitute.For<IProtocolHost>();
+            next.ConnectionId.Returns(server.Id);
+            hosts.Add(next);
+            created.Add(new HostCreatedEvent(server, next));
+            s.Bus.Publish(created[^1]);
+            if (hosts.Count == 1)
+                s.Bus.Publish(new ConnectionFailedEvent(server, "no route", null) { IsReconnectAttempt = true, Host = next });
+            return new PipelineResult(hosts.Count > 1);
+        });
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        s.Tick();
+        hosts[0].Received().Dispose();
+        s.Tick();
+
+        created.Should().HaveCount(2).And.OnlyContain(e => !e.Rejected);
+        s.Coordinator.ActiveHost.Should().BeSameAs(hosts[1]);
+        hosts[1].DidNotReceive().Dispose();
+    });
+
+    [Fact]
+    public void TheReasonOfAFailedAttempt_IsShownWhenThePersonHasToDecide() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        s.Answers(server, new PipelineResult(false, "Sign-in needed") { NeedsUser = true });
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        s.Tick();
+
+        s.Overlays[0].ManualReason.Should().Be("Sign-in needed");
+    });
+
+    [Fact]
+    public void ASecondSessionForOneConnection_IsRejected() => Run(s =>
+    {
+        var server = Server();
+        var first = s.Open(server);
+        var second = new HostCreatedEvent(server, Substitute.For<IProtocolHost>());
+
+        s.Bus.Publish(second);
+
+        second.Rejected.Should().BeTrue("the tab must not adopt a session that is being thrown away");
+        second.Host.Received(1).Dispose();
+        s.Coordinator.ActiveHost.Should().BeSameAs(first);
+    });
+
+    [Fact]
+    public void ClosingTheApp_LetsTheSessionsSignOffBeforeTheyGo() => Run(s =>
+    {
+        var host = s.Open(Server());
+        var connected = true;
+        host.IsConnected.Returns(_ => connected);
+        host.DisconnectAsync().Returns(_ =>
+        {
+            Dispatcher.CurrentDispatcher.BeginInvoke(() => connected = false);
+            return Task.CompletedTask;
+        });
+        var signedOffFirst = false;
+        host.When(h => h.Dispose()).Do(_ => signedOffFirst = !connected);
+
+        s.Coordinator.Dispose();
+
+        signedOffFirst.Should().BeTrue();
     });
 
     [Fact]

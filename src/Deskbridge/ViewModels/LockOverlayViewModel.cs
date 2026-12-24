@@ -116,14 +116,21 @@ public partial class LockOverlayViewModel : ObservableObject
 
         bool ShowWait()
         {
-            var left = _masterPassword.RemainingWait;
-            if (left <= TimeSpan.Zero) return false;
-            var text = left >= TimeSpan.FromMinutes(1)
-                ? $"{(int)left.TotalMinutes}:{left.Seconds:00} minutes"
-                : $"{Math.Ceiling(left.TotalSeconds)} seconds";
-            ErrorMessage = $"Too many wrong tries. Try again in {text}.";
+            if (WaitMessage(_masterPassword) is not { } message) return false;
+            ErrorMessage = message;
             return true;
         }
+    }
+
+    /// <summary>Says how long no password is accepted after several wrong ones, or null.</summary>
+    internal static string? WaitMessage(IMasterPasswordService passwords)
+    {
+        var left = passwords.RemainingWait;
+        if (left <= TimeSpan.Zero) return null;
+        var text = left >= TimeSpan.FromMinutes(1)
+            ? $"{(int)left.TotalMinutes}:{left.Seconds:00} minutes"
+            : $"{Math.Ceiling(left.TotalSeconds)} seconds";
+        return $"Too many wrong tries. Try again in {text}.";
     }
 
     // -------------- copy (UI-SPEC §Lock Overlay Copywriting lines 398-420) --------------

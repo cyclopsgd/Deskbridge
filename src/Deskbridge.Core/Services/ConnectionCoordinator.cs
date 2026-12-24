@@ -66,7 +66,16 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         public bool StopRetrying { get; set; }
 
         public string? LastFailure { get; set; }
+
+        /// <summary>The automatic attempts so far. Goes on counting when the session comes back
+        /// and drops right away, or a server that throws everybody out is tried forever.</summary>
+        public int Attempts { get; set; }
+        public long RestoredAt { get; set; }
     }
+
+    // A session that lasted this long after a reconnect was really back.
+    private static readonly TimeSpan StableAfter = TimeSpan.FromMinutes(1);
+    private readonly Dictionary<Guid, ReconnectSession> _restored = [];
 
     // The disconnect pipeline is part of the constructor's contract but belongs to the tab
     // manager, which owns user-initiated closing.
@@ -167,6 +176,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         }
 
         var attempt = new object();
+        _restored.Remove(id);
         _pendingConnects[id] = attempt;
         _logger.LogInformation("Connecting to {Hostname}", evt.Connection.Hostname);
         _ = RunConnectSafely(evt.Connection, attempt);
@@ -281,7 +291,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
                 // Wrong password, locked account, licensing: retrying repeats the same failure,
                 // and for a wrong password it can lock the account.
                 if (evt.Exception is RdpConnectFailedException failed &&
-                    !DisconnectReasonClassifier.ShouldAutoRetry(DisconnectReasonClassifier.Classify(failed.DiscReason)))
+                    !DisconnectReasonClassifier.ShouldAutoRetry(DisconnectReasonClassifier.Classify(failed.DiscReason, failed.ExtendedReason)))
                 {
                     session.StopRetrying = true;
                 }
@@ -389,6 +399,8 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         }
 
         var session = new ReconnectSession(model);
+        if (_restored.Remove(id, out var last) && Environment.TickCount64 - last.RestoredAt < StableAfter.TotalMilliseconds)
+            session.Attempts = last.Attempts;
         _reconnects[id] = session;
         ShowOverlay(session);
 
@@ -432,12 +444,14 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
                 notifyAttempt: (attempt, delay) =>
                 {
                     if (!IsCurrent(session)) return Task.CompletedTask;
+                    session.Attempts = attempt;
                     ShowOverlay(session);
                     session.Overlay?.UpdateAttempt?.Invoke(attempt, delay);
                     _bus.Publish(new ReconnectingEvent(session.Model, attempt, delay));
                     return Task.CompletedTask;
                 },
-                loop.Token);
+                loop.Token,
+                firstAttempt: session.Attempts + 1);
 
             Settle(session, restored);
         }
@@ -453,6 +467,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
     private async Task RunManualReconnectAsync(ReconnectSession session)
     {
         session.Overlay?.SwitchToConnecting?.Invoke();
+        session.Attempts = 0;
         PublishState(session, TabState.Reconnecting);
         Settle(session, await RunAttemptAsync(session, userRequested: true));
     }
@@ -496,6 +511,8 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         if (restored)
         {
             _reconnects.Remove(session.Model.Id);
+            session.RestoredAt = Environment.TickCount64;
+            _restored[session.Model.Id] = session;
             CloseOverlay(session);
             session.Cancellation.Dispose();
         }

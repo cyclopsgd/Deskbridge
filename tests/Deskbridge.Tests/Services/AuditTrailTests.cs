@@ -53,6 +53,16 @@ public sealed class AuditTrailTests : IDisposable
     }
 
     [Fact]
+    public async Task AReconnectThatWasGivenUp_DoesNotMakeTheNextConnectOne()
+    {
+        _bus.Publish(new ReconnectingEvent(_server, 1, TimeSpan.Zero));
+        _bus.Publish(new ConnectionClosedEvent(_server, DisconnectReason.UserInitiated));
+        _bus.Publish(new ConnectionEstablishedEvent(_server, Substitute.For<IProtocolHost>()));
+
+        (await Logged()).Should().Equal("Disconnected", "Connected");
+    }
+
+    [Fact]
     public async Task Connections_CreateEditDelete()
     {
         var store = Store();
@@ -108,12 +118,15 @@ public sealed class AuditTrailTests : IDisposable
     public async Task Passwords_AreLoggedWithoutThePassword()
     {
         var group = Guid.NewGuid();
-        var credentials = new AuditedCredentialService(new InMemoryCredentials(), _trail);
+        var inner = new InMemoryCredentials();
+        var credentials = new AuditedCredentialService(inner, _trail);
         credentials.StoreForConnection(_server, "bob", "LAB", "hunter2");
         credentials.StoreForGroup(group, "svc", "LAB", "hunter2");
         credentials.DeleteForConnection(_server);
         credentials.DeleteForConnection(_server);
         credentials.DeleteForGroup(group);
+        inner.GetForConnection(_server).Should().BeNull();
+        inner.GetForGroup(group).Should().BeNull();
 
         (await Logged()).Should().Equal("CredentialStored", "CredentialStored", "CredentialDeleted", "CredentialDeleted");
         _log.Select(r => r.ConnectionId).Should().Equal(_server.Id, group, _server.Id, group);

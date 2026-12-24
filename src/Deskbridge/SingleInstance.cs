@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 
@@ -44,6 +45,21 @@ internal sealed class SingleInstance : IDisposable
             return null;
         }
         return new SingleInstance(mutex, new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\{name}.show"));
+    }
+
+    /// <summary>Whether another Deskbridge of this user is open. Takes nothing and waits for nothing.</summary>
+    internal static bool IsRunning(string name)
+    {
+        try
+        {
+            if (!Mutex.TryOpenExisting($@"Global\{name}", out var mutex)) return false;
+            mutex.Dispose();
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return true;  // it exists, even if this process may not open it
+        }
     }
 
     /// <summary>

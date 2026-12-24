@@ -106,6 +106,17 @@ public sealed class ConnectAllTests
     }
 
     [Fact]
+    public async Task WarningSwitchedOff_NeverAsks()
+    {
+        var (sut, bus, tab, store, _) = BuildSut(new BulkOperationsRecord(true, 0));
+        tab.TryGetExistingTab(Arg.Any<Guid>(), out Arg.Any<IProtocolHost>()).Returns(false);
+
+        await sut.ConnectAllCommand.ExecuteAsync(BuildGroup(store, Guid.NewGuid(), Guid.NewGuid()));
+
+        bus.Received(2).Publish(Arg.Any<ConnectionRequestedEvent>());
+    }
+
+    [Fact]
     public async Task AtOrBelowThreshold_ConnectsImmediately_NoConfirm()
     {
         // projected 3 ≤ threshold 10 → connects immediately, publishes per descendant.

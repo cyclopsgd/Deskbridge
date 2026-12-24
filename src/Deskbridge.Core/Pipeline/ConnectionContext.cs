@@ -30,6 +30,11 @@ public class ConnectionContext
     /// <summary>False for background retries, which must not interrupt the person with a prompt.</summary>
     public bool AllowPrompt { get; init; } = true;
 
-    /// <summary>The login was typed into the prompt and is to be saved once it has worked.</summary>
-    public bool RememberLogin { get; set; }
+    /// <summary>
+    /// The password typed into the prompt, when the person asked to remember it. Saved once the
+    /// sign-in has worked. Separate from <see cref="ResolvedPassword"/>, which the session clears
+    /// as soon as it has used it. Do not log.
+    /// </summary>
+    [JsonIgnore]
+    public string? PasswordToRemember { get; set; }
 }

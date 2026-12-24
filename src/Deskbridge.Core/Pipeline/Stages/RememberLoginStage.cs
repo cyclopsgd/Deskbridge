@@ -20,7 +20,7 @@ public sealed class RememberLoginStage(
 
     public Task<PipelineResult> ExecuteAsync(ConnectionContext ctx)
     {
-        if (ctx.RememberLogin && !string.IsNullOrEmpty(ctx.ResolvedPassword)
+        if (ctx.PasswordToRemember is { Length: > 0 } password
             && store.GetById(ctx.Connection.Id) is { } saved)
         {
             try
@@ -34,7 +34,7 @@ public sealed class RememberLoginStage(
                     store.Save(saved);
                     bus.Publish(new ConnectionDataChangedEvent());
                 }
-                credentials.StoreForConnection(saved, username ?? "", domain, ctx.ResolvedPassword);
+                credentials.StoreForConnection(saved, username ?? "", domain, password);
             }
             catch (Exception ex)
             {

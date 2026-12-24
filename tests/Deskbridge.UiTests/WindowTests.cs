@@ -58,6 +58,46 @@ public sealed class WindowTests
     });
 
     [Fact]
+    public Task ClosingTheWindow_SavesTheFieldBeingTypedIn() => Ui.Run(
+        o => o.Connections.Add(new ConnectionModel { Name = "one", Hostname = "one.example" }),
+        async ui =>
+        {
+            await ui.MouseClick(ui.Row("one"));
+            await ui.Type(ui.Field<TextBox>("HostnameTextBox"), "new.example");
+            await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
+            await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
+
+            ui.OnDisk().GetAll().Single().Hostname.Should().Be("new.example");
+        });
+
+    [Fact]
+    public Task ClosingTheWindow_SavesTheSettingBeingTypedIn() => Ui.Run(WithPassword, async ui =>
+    {
+        await ui.Unlock("right");
+        ui.Main.ActivePanelMode = PanelMode.Settings;
+        await ui.Settle();
+        await ui.Type(ui.Named<TextBox>("Idle minutes before locking"), "25");
+        await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
+        await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
+
+        ui.SettingsOnDisk().Security.AutoLockTimeoutMinutes.Should().Be(25);
+    });
+
+    [Fact]
+    public Task AnExportChosenBeforeTheLock_IsNotWritten() => Ui.Run(WithPassword, async ui =>
+    {
+        var file = Path.Combine(ui.Folder, "export.csv");
+        Task Export() => ui.Get<DataTransferActions>().WriteAsync(file, System.Text.Encoding.UTF8, ConnectionExporter.ExportCsv);
+
+        await Export();
+        File.Exists(file).Should().BeFalse();
+
+        await ui.Unlock("right");
+        await Export();
+        File.Exists(file).Should().BeTrue();
+    });
+
+    [Fact]
     public Task TextSize_ChangesTheText_AndIsSaved() => Ui.Run(async ui =>
     {
         double Size() => (double)Application.Current.Resources["DeskbridgeBodyFontSize"];
@@ -140,6 +180,11 @@ public sealed class WindowTests
 
         await ui.Click("Change password");
         var dialog = await ui.WaitForDialog<ChangePasswordDialog>();
+        ui.Password.LockedOutUntil = DateTime.UtcNow.AddMinutes(5);
+        await Fill("right", "a new password", "a new password");
+        Ui.TextIn(dialog).Should().Contain("Try again in", "the password was not wrong");
+        ui.Password.LockedOutUntil = default;
+
         await Fill("wrong", "a new password", "a new password");
         ui.Password.Value.Should().Be("right");
         ui.Dialog.Should().BeSameAs(dialog);

@@ -43,12 +43,15 @@ public sealed class AppTests
         // A mutex belongs to a thread, so "the second program" needs one of its own.
         T Second<T>(Func<T> run) => Task.Factory.StartNew(run, TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default).GetAwaiter().GetResult();
 
+        SingleInstance.IsRunning(name).Should().BeFalse();
         using (var first = SingleInstance.TryStart(name, TimeSpan.Zero))
         {
             first.Should().NotBeNull();
             first!.OnShowRequested(() => shown.Set());
 
             Second(() => SingleInstance.TryStart(name, TimeSpan.Zero)).Should().BeNull();
+            // While this is so, a start must not install a downloaded update: that ends the first one.
+            Second(() => SingleInstance.IsRunning(name)).Should().BeTrue();
             Second(() => SingleInstance.ShowRunning(name)).Should().BeTrue();
             shown.WaitOne(TimeSpan.FromSeconds(5)).Should().BeTrue();
         }

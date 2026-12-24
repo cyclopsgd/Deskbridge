@@ -186,6 +186,8 @@ public partial class App : Application
     /// </summary>
     private async Task CopyLegacyLoginsOnceAsync(IConnectionStore connectionStore)
     {
+        // Not with an empty list or a backup: it has to see the person's connections.
+        if (connectionStore.LoadProblem is not null) return;
         try
         {
             var settings = _serviceProvider!.GetRequiredService<IWindowStateService>();
@@ -352,7 +354,8 @@ public partial class App : Application
                 sp.GetRequiredService<IConnectionStore>(),
                 sp.GetRequiredService<IEventBus>(),
                 sp.GetRequiredService<IAuditLogger>(),
-                sp.GetRequiredService<IImportExecutor>()));
+                sp.GetRequiredService<IImportExecutor>(),
+                sp.GetRequiredService<ICredentialService>()));
 
         // ImportWizardDialog: transient — one dialog per import session.
         services.AddTransient<ImportWizardDialog>(sp =>

@@ -504,7 +504,7 @@ public sealed class RdpHostControl : IProtocolHost, ISessionView
         _logger.LogWarning(
             "Connect failed during handshake: discReason={DiscReason} extended={Extended} reason={Reason}",
             e.discReason, extended, human);
-        _loginTcs?.TrySetException(new RdpConnectFailedException(e.discReason, human));
+        _loginTcs?.TrySetException(new RdpConnectFailedException(e.discReason, human, extended));
     }
 
     private void OnDisconnectedAfterConnectHandler(object? sender, IMsTscAxEvents_OnDisconnectedEvent e)
