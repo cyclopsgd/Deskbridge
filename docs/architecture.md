@@ -90,14 +90,14 @@ Subsystems publish and subscribe without direct references. The weak reference m
 | Event | Publisher | Subscribers |
 | --- | --- | --- |
 | `ConnectionRequestedEvent` | UI (tree double-click, command palette) | `ConnectionCoordinator` |
-| `ConnectionEstablishedEvent` | Pipeline (PublishConnectedStage) | Tab manager, status bar, toast |
+| `ConnectionEstablishedEvent` | Pipeline (PublishConnectedStage) | Tab manager, toast |
 | `ConnectionClosedEvent` | Pipeline (PublishClosedEventStage) | Tab manager, toast |
 | `ConnectionFailedEvent` | Pipeline | Toast, audit |
 | `ReconnectingEvent` | `ConnectionCoordinator` | Tab state |
-| `TabSwitchedEvent` | Tab manager | Status bar, airspace swapper |
+| `TabSwitchedEvent` | Tab manager | `MainWindowViewModel` (page, active tab), session viewport |
 | `AppLockedEvent` | Idle timer, session lock, Ctrl+L | `AppLockController` |
 | `AppUnlockedEvent` | `AppLockController` | Idle timer restart |
-| `UpdateAvailableEvent` | `UpdateService` | `MainWindowViewModel` (status bar badge) |
+| `UpdateAvailableEvent` | `UpdateService` | `MainWindowViewModel` (update button) |
 | `ConnectionImportedEvent` | Import wizard | Toast |
 | `NotificationEvent` | Various | Toast stack |
 

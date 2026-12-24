@@ -118,7 +118,7 @@ RDP-specific Group Policies (such as "Allow connections only from computers runn
 Deskbridge checks for updates on startup via the GitHub Releases API. The behavior is:
 
 1. On launch, a background task checks for a newer version.
-2. If an update is available, a badge appears in the status bar.
+2. If an update is available, an *Update* button appears in the title bar.
 3. The user can choose to download and apply the update, which triggers a restart.
 
 Update channels:

@@ -109,17 +109,17 @@ public interface IEventBus
 | Event | Publisher(s) | Subscriber(s) |
 | --- | --- | --- |
 | `ConnectionRequestedEvent` | UI (tree double-click, command palette) | `ConnectionCoordinator` |
-| `ConnectionEstablishedEvent` | `ConnectStage` | TabHostManager, status bar, toast |
+| `ConnectionEstablishedEvent` | `ConnectStage` | TabHostManager, toast |
 | `ConnectionClosedEvent` | Pipeline (`PublishClosedEventStage`) | TabHostManager, toast |
 | `ConnectionFailedEvent` | Pipeline | Toast, audit |
 | `ReconnectingEvent` | `ConnectionCoordinator` | `MainWindowViewModel` (tab state), toast, audit |
 | `TabOpenedEvent` | TabHostManager | `MainWindowViewModel` (adds tab VM) |
 | `TabClosedEvent` | TabHostManager | `MainWindowViewModel` (removes tab VM) |
-| `TabSwitchedEvent` | TabHostManager | `MainWindowViewModel` (status bar, active tab), `AirspaceSwapper` |
+| `TabSwitchedEvent` | TabHostManager | `MainWindowViewModel` (active tab, page), `SessionViewport` |
 | `TabStateChangedEvent` | TabHostManager | `MainWindowViewModel` (state indicators) |
 | `AppLockedEvent` | `IdleLockService`, `SessionLockService`, `MainWindowViewModel` (Ctrl+L) | `AppLockController` |
 | `AppUnlockedEvent` | `AppLockController` | `IdleLockService` (timer restart) |
-| `UpdateAvailableEvent` | `UpdateService` | `MainWindowViewModel` (status bar badge) |
+| `UpdateAvailableEvent` | `UpdateService` | `MainWindowViewModel` (update button) |
 | `ConnectionImportedEvent` | `ImportWizardViewModel` | Toast |
 | `NotificationEvent` | Various | Toast stack |
 
@@ -589,25 +589,29 @@ The application uses WPF-UI 4.2.0 for Windows 11 Fluent Design:
 
 ### 7.2 Layout Structure
 
-The layout follows a VS Code-inspired pattern:
+Tabs are in the title bar, and the rest of the window is the list and one page:
 
 ```
-+--[TitleBar 32px]----------------------------------+
-|  [Icon Rail 36px] [Panel 240px] [Editor Area]     |
-|  Connections      CONNECTIONS   [Tab Bar 30px]    |
-|  Search           <TreeView>    [Viewport]        |
-|  ---                                              |
-|  Settings                                         |
-+--[Status Bar 22px]--------------------------------+
++--[Title bar 44px]---------------------------------------------+
+|  [list]  Home | DC-01 x | WEB-01 x | Settings x     _  []  X  |
++--[Side panel 276px]--+--[Page]--------------------------------+
+|  [Search       ] [+] |                                        |
+|  <TreeView>          |   Home, Settings, or the session of    |
+|                      |   the active tab                       |
+|  Lock                |                                        |
+|  Settings            |                                        |
++----------------------+----------------------------------------+
 ```
 
 | Element | Size | Implementation |
 | --- | --- | --- |
-| TitleBar | 32px | `ui:TitleBar` with explicit `Height="32"` |
-| Icon rail | 36px | `Border` with vertical `StackPanel` of `ui:Button`s |
-| Slide-out panel | 240px | `Border` with visibility-switched content areas |
-| Tab bar | 30px | `ItemsControl` with horizontal `StackPanel` and `ScrollViewer` |
-| Status bar | 22px | `Border` with `DockPanel`, accent-coloured background |
+| Title bar | 44px | `ui:TitleBar`, with `TabStrip` lying over it. `OnTitleBarMessage` tells Windows which parts of it are there to click |
+| Tabs | 34px | *Home* and *Settings* are `PageTabStyle` buttons, sessions an `ItemsControl` in a `ScrollViewer` |
+| Side panel | 276px, 220px to window minus 360px | `SidePanel`: `ConnectionTreeControl`, and `PanelRowStyle` buttons for *Lock* and *Settings* |
+| Session | the rest | `ViewportGrid`, filled by `SessionViewport` |
+| Pages | the rest | `HomePage` and `SettingsPage`, over the viewport |
+
+`MainWindowViewModel.Page` says what is on screen: `Home`, `Session` or `Settings`. A page covers the viewport, and a session would paint through it, so showing one goes through `ITabHostManager.ShowNone()`, which hides the session and leaves it connected. A `TabSwitchedEvent` with a connection brings `Session` back. In full screen a strip of 38px with the tabs is all that stays.
 
 ### 7.3 MVVM Pattern
 
@@ -623,10 +627,11 @@ ViewModels are injected via DI. `MainWindowViewModel` is a singleton with the fo
 ```csharp
 public partial class MainWindowViewModel : ObservableObject
 {
-    [ObservableProperty] public partial PanelMode ActivePanelMode { get; set; }
+    public HomeViewModel Home { get; }
+    [ObservableProperty] public partial AppPage Page { get; set; }
+    [ObservableProperty] public partial bool IsSettingsOpen { get; set; }
     [ObservableProperty] public partial ObservableCollection<TabItemViewModel> Tabs { get; set; }
     [ObservableProperty] public partial TabItemViewModel? ActiveTab { get; set; }
-    [ObservableProperty] public partial string StatusText { get; set; }
     [ObservableProperty] public partial bool UpdateAvailable { get; set; }
     [ObservableProperty] public partial bool IsFullscreen { get; set; }
     [ObservableProperty] public partial int AutoLockTimeoutMinutes { get; set; }
@@ -639,7 +644,7 @@ public partial class MainWindowViewModel : ObservableObject
 
 The command palette (Ctrl+Shift+P) provides fuzzy search across connections and commands:
 
-**Empty state:** top 5 recent connections, then the registered commands (New Connection, Settings, Disconnect All, Quick Connect, Import Connections, Export JSON, Export CSV).
+**Empty state:** top 5 recent connections, then the registered commands (New connection, Settings, Disconnect all, Quick connect, Import connections, Export JSON, Export CSV).
 
 **Search state:** `IConnectionQuery.Search()` is called exactly once per keystroke. Results are scored: connection scores are approximated as `100 - index` from the search result. Commands are scored via `ICommandPaletteService.ScoreCommand()`. The merge sorts by score descending, with commands winning ties.
 
@@ -756,8 +761,8 @@ public UpdateService(IEventBus bus, string repoUrl, bool useBetaChannel)
 ### 9.3 Update Flow
 
 1. **Check:** On startup, a background task calls `CheckForUpdatesAsync()`. If an update is found, `UpdateAvailableEvent` is published to the event bus.
-2. **Notify:** `MainWindowViewModel` subscribes and shows a badge in the status bar (download icon + version text).
-3. **Download:** User clicks the badge. `DownloadUpdatesAsync()` runs with progress reporting (0-100% displayed in the status bar).
+2. **Notify:** `MainWindowViewModel` subscribes and shows an *Update* button in the title bar, with the version in its tooltip.
+3. **Download:** User clicks the button. `DownloadUpdatesAsync()` runs, and the percentage takes the place of the button.
 4. **Confirm:** After download, a confirmation dialog asks whether to restart now.
 5. **Restart:** `ApplyUpdatesAndRestart()` calls `UpdateManager.ApplyUpdatesAndRestart()`.
 

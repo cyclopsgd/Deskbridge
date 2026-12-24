@@ -18,6 +18,21 @@ once and run it over the old one; your connections and passwords stay.
 **Do not uninstall 1.2.5 first.** Its uninstaller deletes all connections and settings. To be safe,
 copy the folder `%AppData%\Deskbridge` somewhere before you begin.
 
+### Changed
+
+**A new look**
+- Tabs are in the title bar, like in a browser, and the blue bar at the bottom is gone. The remote
+  desktop has more room.
+- A home page with one box to connect, which finds connections by name and takes any address, and
+  the computers you used last. *Quick Connect* (Ctrl+T) goes here.
+- The list has more space between rows, a dot for connections that are open, and a pencil and a menu on
+  the row under the mouse. Adding and importing are behind the **+** above it.
+- The fields below the list are gone. Everything about a connection is in one place, its editor: the
+  pencil, F2, or *Edit* in the menu.
+- Settings have a page of their own with a line of explanation under each one. The idle time is chosen
+  from a list; another time that was set before stays.
+- Dialogs, menus and the lock screen match. While the app is locked, the tabs don't show server names.
+
 ### Fixed
 
 **Your data**
@@ -43,10 +58,8 @@ copy the folder `%AppData%\Deskbridge` somewhere before you begin.
 - Dialogs, including the crash dialog, are no longer hidden behind a session.
 
 **Connections and logins**
-- Quick edits below the list are saved to the connection they were typed in, one field at a time.
 - Changes to a user name, domain or password take effect everywhere, also in bulk edit and on folders.
-- Pressing Enter in a text field of an editor keeps what you just typed, and so does closing the window
-  while typing in the fields below the list or in Settings. A new password there needs Enter or Save.
+- Pressing Enter in a text field of an editor keeps what you just typed.
 - Deleting a folder deletes what is in it, after telling you how much that is. Dragging keeps the order.
 - Search shows results inside their folders, and only acts on what you can see.
 - The user name of a connection wins over the one stored next to its password.
@@ -62,14 +75,12 @@ copy the folder `%AppData%\Deskbridge` somewhere before you begin.
   turns SSH or VNC entries into RDP connections.
 
 **The rest**
-- *Connect All* no longer asks every time when the session limit warning is off.
+- *Connect all* no longer asks every time when the session limit warning is off.
 - Bulk edit no longer moves connections out of their folders when *Group* is ticked without a choice.
 - The update notice appears, updating closes the sessions properly first, and progress shows.
 - The audit log records all events the documentation lists.
 - Command palette arrow keys and Enter, the tab menu, and shortcuts while a text field has the focus.
-- The selected tab in the connection editor is easy to see.
-- Text no longer cut off at larger text sizes, fields that line up, readable selected rows, and a tab bar
-  that scrolls to the active tab.
+- Text no longer cut off at larger text sizes, fields that line up, and tabs that scroll to the active one.
 
 ### Added
 
@@ -77,7 +88,7 @@ copy the folder `%AppData%\Deskbridge` somewhere before you begin.
   wrong one ends the attempt, and connecting again asks again.
 - Asks before connecting to a server that can't prove who it is. On for new connections; existing ones
   keep their setting. Also in bulk edit.
-- Quick Connect (Ctrl+T): connect to a computer once without adding it to the list.
+- Connect to a computer once without adding it to the list: type its address on the home page (Ctrl+T).
 - *Stay unlocked while I work in a session*, off by default.
 - *Continue without a password* on first start.
 - Tests that drive the real window, in `tests/Deskbridge.UiTests`.

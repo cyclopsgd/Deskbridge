@@ -39,7 +39,7 @@ This is a greenfield project. No code exists yet. The only pre-existing assets a
 ### Build Order
 1. Solution scaffold — projects, shared build config, app manifest, interop DLLs positioned
 2. Core services — DI container, event bus, notification service, connection pipeline interfaces
-3. WPF shell — WPF-UI FluentWindow, dark theme, icon rail, slide-out panel, tab bar, status bar, viewport layout
+3. WPF shell — WPF-UI FluentWindow, dark theme, tabs in the title bar, side panel, pages, viewport layout
 4. Connection management — model persistence (JSON), TreeView, connection editor dialog, credential storage
 5. RDP integration — ActiveX wrapper, siting, disposal, connect/disconnect lifecycle via pipeline
 6. Tab management — open/close/switch tabs, active-only rendering, disposal on close
@@ -304,7 +304,7 @@ public record AppUnlockedEvent();
 
 Any component can publish or subscribe. Examples:
 - Tab manager subscribes to `ConnectionEstablishedEvent` to open a tab
-- Status bar subscribes to `TabSwitchedEvent` to update displayed hostname
+- The main view model subscribes to `TabSwitchedEvent` to know which page is on screen
 - Notification service subscribes to `ConnectionFailedEvent` to show a toast
 - Audit log subscribes to all connection events to record history
 - Future session health monitor publishes `SessionHealthUpdateEvent`
@@ -498,23 +498,24 @@ The `auth.json` file stores only `{ "hash": "<PBKDF2 hash>", "salt": "<random sa
 ## UI Design
 
 ### Philosophy
-Compact chrome, maximum viewport. Modern and clean — not claustrophobic like Windows 11 Fluent defaults, not dated like mRemoteNG. Keyboard-first for power users, mouse-friendly for everyone else.
+The remote desktop gets the window; everything else gets out of its way. Calm rather than compact: one thing per row, enough space between rows, words instead of codes. Keyboard-first for power users, mouse-friendly for everyone else.
 
 ### Layout
-- **Title bar:** 32px. Custom via WindowChrome or WPF-UI's FluentWindow. Min/max/close buttons right-aligned. Snap layout support.
-- **Left icon rail:** 36px wide. Vertical icons: Connections, Search, Settings. Click toggles slide-out panel.
-- **Slide-out panel:** 240px wide. Connection tree, search, or settings. Pushes viewport — no overlay.
-- **Tab bar:** Single row, 30px tall. Connection name + close button. Active tab accent border. Middle-click to close. Scroll on overflow.
-- **Viewport:** Everything remaining. RDP control fills this. No WPF elements may overlap (airspace).
-- **Status bar:** 22px. Hostname, resolution, latency, connection quality indicator.
+The window has three layers, each a little lighter than the one below (`CardAndPanelStyles.xaml`): the window itself with the tabs and the list, the page, and cards on the page. The active tab has the colour of the page, so the two read as one. Sizes are in `SpacingResources.xaml`.
+
+- **Title bar:** 44px, `ui:TitleBar` in a FluentWindow. Holds the button that hides the list, the tabs, the update button and the window buttons.
+- **Tabs:** *Home* always comes first, then one tab per session, then *Settings* while it is open. A session's tab has a dot for its state, its name and a close button. Middle-click to close, drag to reorder, scrolls on overflow.
+- **Side panel:** 276px wide, resizable from 220px, always leaves 360px for the page. Search box, **+** button, the connection tree, and *Lock* and *Settings* at the bottom. A row shows a pencil and a "…" menu under the mouse. Pushes the viewport, no overlay.
+- **Pages:** *Home* has one box to connect (a name from the list, or any address) and the computers used last. *Settings* has a card per setting with a line of explanation. Pages lie over the viewport, so while one is shown no session may be: `ITabHostManager.ShowNone()`.
+- **Viewport:** everything remaining. The RDP control fills this. No WPF elements may overlap (airspace).
+- **Full screen (F11):** only a 38px strip with the tabs stays, always with an *Exit full screen* button, in case the remote session keeps F11 to itself.
+- There is no status bar. What a session is doing is on its tab: the dot, and hostname, state and resolution in the tooltip.
 
 ### Theme
-Use WPF-UI's dark theme as the base. Override with these accent tokens where needed:
+WPF-UI's dark theme is the base. All colours come from its tokens, plus these in `App.xaml`:
 ```
-Accent:      #007ACC
-AccentHover: #1A8AD4
-Error:       #F44747
-Success:     #89D185
+Accent:  #007ACC
+Success: #6CCB5F
 ```
 
 Light theme deferred to post-v1.
@@ -535,7 +536,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 - Storage: JSON at `%AppData%/Deskbridge/connections.json`
 - Credentials: `AdysTech.CredentialManager` with `DESKBRIDGE/CONN/<connectionId>` target for connections, `DESKBRIDGE/GROUP/<guid>` target for group-level credentials.
 - **Credential inheritance:** Credentials resolve recursively up the group tree. If a connection's CredentialMode is `Inherit` (the default), the ResolveCredentialsStage walks up: connection → parent group → grandparent group → root. First match wins. Connections with CredentialMode `Own` use their own stored credentials. CredentialMode `Prompt` always asks the user. Setting credentials on a folder applies to everything inside it unless overridden — this is the default enterprise workflow.
-- Connection tree: TreeView in slide-out panel. Context menu, drag-drop, F2 rename, search filter. Consumes `IConnectionQuery`. Groups show a key icon when they have credentials set.
+- Connection tree: TreeView in the side panel. Context menu, drag-drop, F2 to edit, search filter. A dot shows the state of an open connection. Consumes `IConnectionQuery`. Groups show a key icon when they have credentials set.
 - Connection editor: Modal dialog. Tabs: General, Credentials (with Inherit/Own/Prompt selector and "inherited from: [group name]" indicator), Display, Notes.
 - Group editor: Right-click group → Edit. Set group-level credentials (username, domain, password). Shows count of connections that will inherit.
 
@@ -558,13 +559,13 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 ### Command Palette
 - Ctrl+Shift+P: floating search box, fuzzy match connections and commands
 - Consumes `IConnectionQuery.Search()` for connection matching
-- Commands: New Connection, Settings, Disconnect All, Quick Connect (type hostname, connect immediately)
+- Commands: New connection, Settings, Disconnect all, Quick connect (the home page), Import connections, Export JSON, Export CSV
 - Extensible: commands registered via a simple `ICommand` collection in DI
 
 ### Keyboard Shortcuts
 - Ctrl+N: New connection
-- Ctrl+T: Quick connect
-- Ctrl+W: Close tab
+- Ctrl+T: Home page, ready to type a computer
+- Ctrl+W: Close tab, or Settings when that is on screen
 - Ctrl+P: Quick switch (fuzzy search connections, jump to tab or connect)
 - F11: Fullscreen toggle
 - Escape: Exit fullscreen
@@ -593,7 +594,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 
 ### Auto-Update (Velopack)
 - GitHub Releases via `GithubSource`
-- Silent check on startup, status bar notification, download/apply/restart
+- Silent check on startup, button in the title bar, download/apply/restart
 - Publishes `UpdateAvailableEvent` to event bus
 - Self-contained publish, SemVer2
 
@@ -617,7 +618,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 
 ### v1.1 — Quality of Life
 - Smart connect — type a hostname in command palette, connect immediately without saving. Offer to save afterwards.
-- Session health monitoring — latency polling, connection quality indicator in status bar and tab tooltip
+- Session health monitoring — latency polling, connection quality indicator in the tab tooltip
 - Quick switch (Ctrl+P) — fuzzy search across all connections, jump to existing tab or connect
 - Connection tagging and smart groups — auto-groups by domain/subnet, saved filter presets
 - Session snapshots — screenshot a session with hotkey, saved with timestamp and connection name
