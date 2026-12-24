@@ -30,7 +30,8 @@ jobs:
         run: dotnet build Deskbridge.sln --configuration Release --no-restore
 
       - name: Test (unit + integration, skip UAT + Slow)
-        run: dotnet test Deskbridge.sln --configuration Release --no-build --filter "Category!=UAT&Category!=Slow" --logger "console;verbosity=detailed" --logger "trx;LogFileName=test-results.trx" -- --results-directory TestResults
+        # The options after "--" go to Microsoft.Testing.Platform. It ignores --filter and --logger.
+        run: dotnet test Deskbridge.sln --configuration Release --no-build -- --filter-not-trait "Category=UAT" --filter-not-trait "Category=Slow" --report-xunit-trx --results-directory TestResults
 
       - name: Show test failure log
         if: failure()
@@ -101,7 +102,12 @@ jobs:
           --output publish
 
       - name: Install vpk
-        run: dotnet tool install -g vpk
+        # The packer has to match the updater inside the app, so both use the version in Directory.Packages.props.
+        shell: bash
+        run: |
+          version=$(sed -n 's/.*Include="Velopack" Version="\([^"]*\)".*/\1/p' Directory.Packages.props)
+          test -n "$version"
+          dotnet tool install -g vpk --version "$version"
 
       - name: Download previous release
         continue-on-error: true
