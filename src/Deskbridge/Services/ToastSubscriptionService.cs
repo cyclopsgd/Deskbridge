@@ -34,6 +34,8 @@ public sealed class ToastSubscriptionService
         bus.Subscribe<ReconnectingEvent>(this, e => _ui.Run(() => OnReconnecting(e)));
         bus.Subscribe<ConnectionFailedEvent>(this, e => _ui.Run(() => OnFailed(e)));
         bus.Subscribe<TabStateChangedEvent>(this, e => _ui.Run(() => OnTabStateChanged(e)));
+        // The tab that is on screen now says it itself.
+        bus.Subscribe<TabSwitchedEvent>(this, e => _ui.Run(() => EndReconnecting(e.ActiveId)));
         bus.Subscribe<TabClosedEvent>(this, e => _ui.Run(() => EndReconnecting(e.ConnectionId)));
         bus.Subscribe<UpdateAvailableEvent>(this, e => _ui.Run(() => OnUpdateAvailable(e)));
         bus.Subscribe<ConnectionImportedEvent>(this, e => _ui.Run(() => OnImported(e)));

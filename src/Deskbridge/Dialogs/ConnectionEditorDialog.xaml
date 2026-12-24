@@ -15,6 +15,33 @@
     <ui:ContentDialog.Resources>
         <Style BasedOn="{StaticResource {x:Type ui:ContentDialog}}"
                TargetType="{x:Type local:ConnectionEditorDialog}" />
+
+        <!-- WPF-UI marks the selected tab only with a background, which is invisible on a dialog -->
+        <Style TargetType="{x:Type TabItem}" BasedOn="{StaticResource {x:Type TabItem}}">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type TabItem}">
+                        <Grid Margin="0,0,20,0" Background="Transparent">
+                            <ContentPresenter ContentSource="Header" Margin="0,6,0,10"
+                                              TextElement.Foreground="{TemplateBinding Foreground}" />
+                            <Border x:Name="Line" Height="2" CornerRadius="1" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource SystemAccentColorPrimaryBrush}"
+                                    Visibility="Hidden" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <Setter TargetName="Line" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </ui:ContentDialog.Resources>
 
     <!-- The tabs, and one line for what is wrong that stays visible whichever tab is open -->

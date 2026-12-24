@@ -67,6 +67,7 @@ copy the folder `%AppData%\Deskbridge` somewhere before you begin.
 - The update notice appears, updating closes the sessions properly first, and progress shows.
 - The audit log records all events the documentation lists.
 - Command palette arrow keys and Enter, the tab menu, and shortcuts while a text field has the focus.
+- The selected tab in the connection editor is easy to see.
 - Text no longer cut off at larger text sizes, fields that line up, readable selected rows, and a tab bar
   that scrolls to the active tab.
 

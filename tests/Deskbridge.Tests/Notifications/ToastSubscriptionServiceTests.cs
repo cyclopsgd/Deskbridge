@@ -180,6 +180,7 @@ public sealed class ToastSubscriptionServiceTests
     [InlineData("back")]
     [InlineData("closed")]
     [InlineData("gave up")]
+    [InlineData("on screen")]
     public void TheReconnectingToast_GoesWhenTheReconnectingEnds(string how)
     {
         _ = _fixture;
@@ -195,7 +196,8 @@ public sealed class ToastSubscriptionServiceTests
 
             if (how == "back") bus.Publish(new ConnectionEstablishedEvent(connection, Substitute.For<IProtocolHost>()));
             else if (how == "closed") bus.Publish(new TabClosedEvent(connection.Id));
-            else bus.Publish(new TabStateChangedEvent(connection.Id, TabState.Error));
+            else if (how == "gave up") bus.Publish(new TabStateChangedEvent(connection.Id, TabState.Error));
+            else bus.Publish(new TabSwitchedEvent(null, connection.Id));
 
             stack.Items.Should().NotContain(t => t.Title == "Reconnecting");
         });
