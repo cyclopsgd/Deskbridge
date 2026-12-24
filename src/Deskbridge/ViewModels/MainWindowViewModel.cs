@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Reflection;
 using System.Windows;
 using Deskbridge.Core.Events;
 using Deskbridge.Core.Interfaces;
@@ -21,13 +22,17 @@ public record TextScaleOption(TextScale Value, string DisplayName)
     public override string ToString() => DisplayName;
 }
 
-/// <summary>
-/// Phase 18: display wrapper for the session limit warning threshold ComboBox.
-/// Value 0 means "Off" (no warning).
-/// </summary>
-public record SessionLimitOption(int Value, string DisplayName)
+/// <summary>A choice on the settings page that stands for a number, like "15 minutes".</summary>
+public record NumberOption(int Value, string DisplayName)
 {
     public override string ToString() => DisplayName;
+
+    /// <summary>
+    /// The usual choices, plus <paramref name="current"/> when it isn't one of them. It can come
+    /// from an older version or from somebody editing the settings file, and has to show as it is.
+    /// </summary>
+    public static IReadOnlyList<NumberOption> With(int current, IEnumerable<int> usual, Func<int, string> name) =>
+        [.. usual.Append(current).Distinct().Order().Select(value => new NumberOption(value, name(value)))];
 }
 
 public partial class MainWindowViewModel : ObservableObject
@@ -64,6 +69,8 @@ public partial class MainWindowViewModel : ObservableObject
     /// </summary>
     private Action? _showUpdateConfirmation;
 
+    private readonly DataTransferActions? _dataTransfer;
+
     private readonly UiThread _ui = new();
 
     public MainWindowViewModel(
@@ -74,7 +81,8 @@ public partial class MainWindowViewModel : ObservableObject
         ToastStackViewModel toastStack,
         IWindowStateService? windowState = null,
         IMasterPasswordService? masterPassword = null,
-        IUpdateService? updateService = null)
+        IUpdateService? updateService = null,
+        DataTransferActions? dataTransfer = null)
     {
         ConnectionTree = connectionTree;
         _tabHostManager = tabHostManager;
@@ -84,9 +92,17 @@ public partial class MainWindowViewModel : ObservableObject
         _windowState = windowState;
         _masterPassword = masterPassword;
         _updateService = updateService;
+        _dataTransfer = dataTransfer;
+        Home = new HomeViewModel(connectionStore, tabHostManager, eventBus);
+
+        // The list is rebuilt after every change to the connections, wherever it was made.
+        connectionTree.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ConnectionTreeViewModel.RootItems)) Home.Refresh();
+        };
 
         // Phase 5: subscribe to TabHostManager lifecycle events so the ObservableCollection
-        // and status bar stay in sync. All handlers go through UiThread, because the bus runs
+        // and the pages stay in sync. All handlers go through UiThread, because the bus runs
         // them on the publisher's thread and the update check publishes from the thread pool.
         _eventBus.Subscribe<TabOpenedEvent>(this, OnTabOpened);
         _eventBus.Subscribe<TabClosedEvent>(this, OnTabClosed);
@@ -103,8 +119,7 @@ public partial class MainWindowViewModel : ObservableObject
             ConfirmPasswordRequirement();
         }));
 
-        // Phase 7 Plan 07-01 (UPD-03): subscribe to UpdateAvailableEvent so the
-        // status bar badge appears when the service publishes an update discovery.
+        // Phase 7 Plan 07-01 (UPD-03): the update button next to the tabs.
         _eventBus.Subscribe<UpdateAvailableEvent>(this, e => _ui.Run(() =>
         {
             UpdateAvailable = true;
@@ -133,18 +148,35 @@ public partial class MainWindowViewModel : ObservableObject
         new TextScaleOption(TextScale.Large, "Large"),
     };
 
-    public IReadOnlyList<SessionLimitOption> SessionLimitOptions { get; } = new[]
+    /// <summary>What "Warn about many open sessions" offers. 0 turns the warning off.</summary>
+    [ObservableProperty]
+    public partial IReadOnlyList<NumberOption> SessionLimitOptions { get; private set; } = SessionLimits(15);
+
+    private static IReadOnlyList<NumberOption> SessionLimits(int current) =>
+        NumberOption.With(current, [0, 15, 20, 25, 30], n => n <= 0 ? "Off" : n == 1 ? "1 session" : $"{n} sessions");
+
+    /// <summary>What "Lock when idle" offers.</summary>
+    [ObservableProperty]
+    public partial IReadOnlyList<NumberOption> IdleTimeOptions { get; private set; } = IdleTimes(15);
+
+    private static IReadOnlyList<NumberOption> IdleTimes(int current) =>
+        NumberOption.With(current, [1, 5, 10, 15, 30, 60, 120, 240], DescribeMinutes);
+
+    private static string DescribeMinutes(int minutes) => minutes switch
     {
-        new SessionLimitOption(0, "Off"),
-        new SessionLimitOption(15, "15 sessions"),
-        new SessionLimitOption(20, "20 sessions"),
-        new SessionLimitOption(25, "25 sessions"),
-        new SessionLimitOption(30, "30 sessions"),
+        1 => "1 minute",
+        60 => "1 hour",
+        > 60 when minutes % 60 == 0 => $"{minutes / 60} hours",
+        _ => $"{minutes} minutes",
     };
+
+    /// <summary>At the bottom of the settings page, for when somebody asks which version it is.</summary>
+    public string VersionText { get; } = "Deskbridge " + (typeof(MainWindowViewModel).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "");
 
     /// <summary>
     /// Phase 14 Plan 14-02 (UX-02): current text scale preference. Two-way bound
-    /// to the Appearance ComboBox in the settings panel. Changes trigger
+    /// to the Appearance ComboBox on the settings page. Changes trigger
     /// <see cref="OnTextScaleChanged"/> which invokes the callback and persists.
     /// </summary>
     [ObservableProperty]
@@ -241,20 +273,68 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     public partial string Title { get; set; } = "Deskbridge";
 
-    // Panel state (per D-04 VS Code toggle pattern)
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsPanelVisible))]
-    [NotifyPropertyChangedFor(nameof(IsPanelShown))]
-    [NotifyPropertyChangedFor(nameof(IsConnectionsActive))]
-    [NotifyPropertyChangedFor(nameof(IsSettingsActive))]
-    public partial PanelMode ActivePanelMode { get; set; } = PanelMode.Connections;
+    // ----------------------------------------------------------- pages
 
-    public bool IsPanelVisible => ActivePanelMode != PanelMode.None;
+    /// <summary>The home page.</summary>
+    public HomeViewModel Home { get; }
+
+    /// <summary>What fills the window next to the list. A session only while <see cref="ActiveTab"/> is set.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsHomeShown))]
+    [NotifyPropertyChangedFor(nameof(IsSettingsShown))]
+    [NotifyPropertyChangedFor(nameof(IsSessionShown))]
+    public partial AppPage Page { get; private set; } = AppPage.Home;
+
+    public bool IsHomeShown => Page == AppPage.Home;
+    public bool IsSettingsShown => Page == AppPage.Settings;
+    public bool IsSessionShown => Page == AppPage.Session;
+
+    /// <summary>Settings has a tab for as long as it is open.</summary>
+    [ObservableProperty]
+    public partial bool IsSettingsOpen { get; private set; }
+
+    /// <summary>Where the person was when they opened Settings. Closing it goes back there.</summary>
+    private Guid _beforeSettings;
+
+    [RelayCommand]
+    private void ShowHome()
+    {
+        // The page first: without a session on screen the window would otherwise pick one itself.
+        Page = AppPage.Home;
+        _tabHostManager.ShowNone();
+        Home.Refresh();
+        HomeBoxRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void ShowSettings()
+    {
+        if (Page != AppPage.Settings) _beforeSettings = ActiveTab?.ConnectionId ?? Guid.Empty;
+        IsSettingsOpen = true;
+        Page = AppPage.Settings;
+        _tabHostManager.ShowNone();
+    }
+
+    [RelayCommand]
+    private void CloseSettings()
+    {
+        IsSettingsOpen = false;
+        if (Page != AppPage.Settings) return;
+        if (Tabs.Any(t => t.ConnectionId == _beforeSettings)) _tabHostManager.SwitchTo(_beforeSettings);
+        else ShowHome();
+    }
+
+    // ----------------------------------------------------------- side panel
+
+    /// <summary>The list of connections is open.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPanelShown))]
+    public partial bool IsPanelVisible { get; set; } = true;
 
     /// <summary>The side panel is open and not hidden by full screen.</summary>
     public bool IsPanelShown => IsPanelVisible && !IsFullscreen;
 
-    private const double MinSidebarWidth = 220;
+    public const double MinSidebarWidth = 220;
     private const double MaxSidebarWidth = 480;
 
     /// <summary>Width of the side panel. Changed by dragging its edge.</summary>
@@ -268,11 +348,8 @@ public partial class MainWindowViewModel : ObservableObject
     public void ApplySidebar(bool open, double width)
     {
         SidebarWidth = width;
-        ActivePanelMode = open ? PanelMode.Connections : PanelMode.None;
+        IsPanelVisible = open;
     }
-
-    public bool IsConnectionsActive => ActivePanelMode == PanelMode.Connections;
-    public bool IsSettingsActive => ActivePanelMode == PanelMode.Settings;
 
     // Tab state
     [ObservableProperty]
@@ -284,43 +361,42 @@ public partial class MainWindowViewModel : ObservableObject
 
     public bool HasNoTabs => Tabs.Count == 0;
 
-    // Status bar
+    /// <summary>The window is closing and waits for the sessions to end.</summary>
     [ObservableProperty]
-    public partial string StatusText { get; set; } = "Ready";
-
-    [ObservableProperty]
-    public partial string StatusSecondary { get; set; } = string.Empty;
+    public partial bool IsClosing { get; set; }
 
     // ----------------------------------------------------------- Phase 7 Plan 07-01 update badge
 
     /// <summary>
     /// Phase 7 Plan 07-01 (UPD-02): true when an update has been discovered.
-    /// Drives the status bar badge visibility. Persists until user acts
-    /// (downloads + restarts) or explicitly dismisses.
+    /// Shows the update button next to the tabs until the update is installed.
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowUpdateButton))]
     public partial bool UpdateAvailable { get; set; }
+
+    public bool ShowUpdateButton => UpdateAvailable && !IsDownloading;
 
     /// <summary>
     /// Phase 7 Plan 07-01 (UPD-02): version string of the available update
-    /// (e.g. "2.1.0"). Displayed in the status bar badge tooltip and text.
+    /// (e.g. "2.1.0"). Shown on the update button's tooltip.
     /// </summary>
     [ObservableProperty]
     public partial string UpdateVersion { get; set; } = string.Empty;
 
     /// <summary>
     /// Phase 7 Plan 07-01 (UPD-02): 0-100 progress during update download.
-    /// Bound to the status bar progress ring.
+    /// Shown in place of the update button.
     /// </summary>
     [ObservableProperty]
     public partial int DownloadProgress { get; set; }
 
     /// <summary>
     /// Phase 7 Plan 07-01 (UPD-02): true while the update package is being
-    /// downloaded. Drives the download progress indicator visibility in
-    /// the status bar (replaces the badge during download).
+    /// downloaded. The progress takes the place of the update button.
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowUpdateButton))]
     public partial bool IsDownloading { get; set; }
 
     /// <summary>
@@ -335,8 +411,8 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Phase 7 Plan 07-01 (UPD-02): triggered by clicking the status bar
-    /// update badge. Downloads the update with progress reporting, then
+    /// Phase 7 Plan 07-01 (UPD-02): triggered by clicking the update button
+    /// next to the tabs. Downloads the update with progress reporting, then
     /// invokes the confirmation dialog callback.
     /// </summary>
     [RelayCommand]
@@ -388,10 +464,13 @@ public partial class MainWindowViewModel : ObservableObject
 
     // Commands
     [RelayCommand]
-    private void TogglePanel(PanelMode mode)
-    {
-        ActivePanelMode = ActivePanelMode == mode ? PanelMode.None : mode;
-    }
+    private void TogglePanel() => IsPanelVisible = !IsPanelVisible;
+
+    [RelayCommand]
+    private Task ExportJson() => _dataTransfer?.ExportJsonAsync() ?? Task.CompletedTask;
+
+    [RelayCommand]
+    private Task ExportCsv() => _dataTransfer?.ExportCsvAsync() ?? Task.CompletedTask;
 
     /// <summary>
     /// D-06: close a tab via the disconnect pipeline. The Phase 4 body that mutated
@@ -409,7 +488,7 @@ public partial class MainWindowViewModel : ObservableObject
     /// <summary>
     /// TAB-03: switch-to-tab. Delegates to TabHostManager.SwitchTo which publishes
     /// <see cref="TabSwitchedEvent"/>; <see cref="OnTabSwitched"/> then updates
-    /// <see cref="ActiveTab"/> and the status bar.
+    /// <see cref="ActiveTab"/> and <see cref="Page"/>.
     /// </summary>
     [RelayCommand]
     private void SwitchTab(TabItemViewModel? tab)
@@ -462,12 +541,17 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private Task OpenCommandPalette() => Task.CompletedTask;
 
-    /// <summary>Plan 06-03 CMD-04 Ctrl+T: see <see cref="ConnectionTreeViewModel.QuickConnectCommand"/>.</summary>
+    /// <summary>
+    /// Plan 06-03 CMD-04 Ctrl+T: the home page with the keyboard in its box, which takes any address.
+    /// </summary>
     [RelayCommand]
-    private Task QuickConnect() => ConnectionTree.QuickConnectCommand.ExecuteAsync(null);
+    private void QuickConnect() => ShowHome();
+
+    /// <summary>The person asked for the home page, so its box should get the keyboard.</summary>
+    public event EventHandler? HomeBoxRequested;
 
     /// <summary>
-    /// Plan 06-03 palette "Disconnect All" command: delegates to
+    /// Plan 06-03 palette "Disconnect all" command: delegates to
     /// <see cref="ITabHostManager.CloseAllAsync"/> (same sequential path as
     /// Phase 5 D-08 app shutdown).
     /// </summary>
@@ -500,7 +584,7 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     public partial bool IsMasterPasswordConfigured { get; set; }
 
-    /// <summary>Label for the change button: "Change Password" or "Change PIN".</summary>
+    /// <summary>Label for the change button: "Change password" or "Change PIN".</summary>
     public string ChangePasswordLabel => _masterPassword?.GetAuthMode() == "pin" ? "Change PIN" : "Change password";
 
     /// <summary>Call after the password was set, changed or removed.</summary>
@@ -509,14 +593,6 @@ public partial class MainWindowViewModel : ObservableObject
         IsMasterPasswordConfigured = _masterPassword?.IsMasterPasswordSet() ?? false;
         OnPropertyChanged(nameof(ChangePasswordLabel));
     }
-
-    /// <summary>
-    /// Phase 6.1: no-op placeholder command. The actual dialog open lives in
-    /// MainWindow.xaml.cs code-behind (same pattern as command palette) because
-    /// the dialog needs IContentDialogService which the VM should not carry.
-    /// </summary>
-    [RelayCommand]
-    private void ChangePassword() { }
 
     // ----------------------------------------------------------- Phase 6 Plan 06-04
 
@@ -553,8 +629,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     /// <summary>
     /// Plan 06-04 SEC-03: auto-lock idle timeout in minutes. Two-way bound to
-    /// the Settings panel's ui:NumberBox (UI-SPEC §Settings Panel Additions).
-    /// Changes persist via <see cref="PersistSecuritySettings"/>.
+    /// "Lock when idle" on the settings page.
     /// </summary>
     [ObservableProperty]
     public partial int AutoLockTimeoutMinutes { get; set; } = 15;
@@ -594,7 +669,11 @@ public partial class MainWindowViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(security);
         ApplyWithoutSaving(() =>
         {
-            AutoLockTimeoutMinutes = security.AutoLockTimeoutMinutes;
+            // IdleLockService treats anything below a minute as one minute.
+            var idle = Math.Max(1, security.AutoLockTimeoutMinutes);
+            // The choices first: a drop-down can't show a value it doesn't have.
+            IdleTimeOptions = IdleTimes(idle);
+            AutoLockTimeoutMinutes = idle;
             LockOnMinimise = security.LockOnMinimise;
             CountSessionActivity = security.CountSessionActivity;
             RequireMasterPassword = security.RequireMasterPassword;
@@ -633,8 +712,8 @@ public partial class MainWindowViewModel : ObservableObject
     public partial bool ConfirmBeforeBulkOperations { get; set; } = true;
 
     /// <summary>
-    /// Phase 18 (D-05): GDI handle warning threshold. Two-way bound to the
-    /// Settings panel NumberBox (range 5-30). Default 15.
+    /// Phase 18 (D-05): GDI handle warning threshold. Two-way bound to
+    /// "Warn about many open sessions" on the settings page. Default 15, 0 is off.
     /// </summary>
     [ObservableProperty]
     public partial int GdiWarningThreshold { get; set; } = 15;
@@ -668,6 +747,7 @@ public partial class MainWindowViewModel : ObservableObject
         ApplyWithoutSaving(() =>
         {
             ConfirmBeforeBulkOperations = bulk.ConfirmBeforeBulkOperations;
+            SessionLimitOptions = SessionLimits(bulk.GdiWarningThreshold);
             GdiWarningThreshold = bulk.GdiWarningThreshold;
         });
     }
@@ -703,6 +783,7 @@ public partial class MainWindowViewModel : ObservableObject
             };
             Tabs.Add(tab);
             OnPropertyChanged(nameof(HasNoTabs));
+            Home.Text = "";
         });
     }
 
@@ -723,7 +804,9 @@ public partial class MainWindowViewModel : ObservableObject
                 if (ActiveTab == tab) ActiveTab = null;
                 removed++;
             }
-            if (removed > 0) OnPropertyChanged(nameof(HasNoTabs));
+            if (removed == 0) return;
+            OnPropertyChanged(nameof(HasNoTabs));
+            Home.Refresh();
         });
     }
 
@@ -743,15 +826,19 @@ public partial class MainWindowViewModel : ObservableObject
                 // Live DesktopWidth/Height are 0 before OnLoginComplete; fall back to
                 // DisplaySettings or leave null (em-dash in TooltipText).
                 UpdateActiveTabResolution();
+                Page = AppPage.Session;
             }
-
-            UpdateStatusBarFromActiveTab();
+            else if (Page == AppPage.Session)
+            {
+                Page = AppPage.Home;
+                Home.Refresh();
+            }
         });
     }
 
     /// <summary>
     /// Plan 05-03 Task 1: populate <see cref="TabItemViewModel.Resolution"/> for the
-    /// active tab so the tooltip stays in sync with the status bar. Prefers the live
+    /// active tab, for its tooltip. Prefers the live
     /// <c>IMsRdpClient.DesktopWidth</c>/<c>DesktopHeight</c>; falls back to
     /// <c>ConnectionModel.DisplaySettings</c> during Connecting; null when both missing.
     /// </summary>
@@ -788,7 +875,7 @@ public partial class MainWindowViewModel : ObservableObject
             var tab = Tabs.FirstOrDefault(t => t.ConnectionId == evt.ConnectionId);
             if (tab is null) return;
             tab.State = evt.State;
-            if (ActiveTab == tab) UpdateStatusBarFromActiveTab();
+            if (ActiveTab == tab) UpdateActiveTabResolution();
         });
     }
 
@@ -799,41 +886,6 @@ public partial class MainWindowViewModel : ObservableObject
             var tab = Tabs.FirstOrDefault(t => t.ConnectionId == evt.Connection.Id);
             if (tab is null) return;
             tab.ReconnectAttempt = evt.Attempt;
-            if (ActiveTab == tab) UpdateStatusBarFromActiveTab();
         });
-    }
-
-    /// <summary>
-    /// D-15 status bar update per UI-SPEC §Status Bar Binding Contract. Copy strings
-    /// are locked verbatim (U+00B7 middle-dot, U+2026 ellipsis, U+2014 em-dash for
-    /// stubbed resolution). Latency/quality stubbed until Phase 6 observability.
-    /// </summary>
-    private void UpdateStatusBarFromActiveTab()
-    {
-        if (ActiveTab is null)
-        {
-            StatusText = "Ready";
-            StatusSecondary = string.Empty;
-            return;
-        }
-
-        // The tab knows its host name, also for a Quick Connect that is not in the list.
-        var (w, h) = ResolutionOf(ActiveTab.ConnectionId);
-
-        var stateSuffix = ActiveTab.State switch
-        {
-            TabState.Connecting => "Connecting\u2026",              // U+2026 ellipsis
-            TabState.Connected => "Connected",
-            TabState.Reconnecting when ActiveTab.ReconnectAttempt > 0 =>
-                $"Reconnecting, attempt {ActiveTab.ReconnectAttempt} of 20",
-            TabState.Reconnecting => "Reconnecting\u2026",
-            TabState.Error => "Disconnected",
-            _ => string.Empty,
-        };
-        StatusText = $"{ActiveTab.Hostname} \u00B7 {stateSuffix}";    // U+00B7 middle-dot
-
-        StatusSecondary = (w > 0 && h > 0)
-            ? $"{w} \u00D7 {h}"                                     // U+00D7 multiplication sign
-            : "\u2014";                                             // U+2014 em-dash placeholder
     }
 }

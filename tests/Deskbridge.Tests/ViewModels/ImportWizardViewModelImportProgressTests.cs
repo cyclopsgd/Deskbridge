@@ -322,7 +322,7 @@ public sealed class ImportWizardViewModelImportProgressTests
         await LoadCheckedTreeAsync(vm, BuildSimpleImportResult(connections: 100));
         await vm.ImportSelectedAsync_ForTesting();
 
-        vm.ImportSummary.Should().Be("Imported 95 connection(s). 0 skipped, 0 renamed, 5 failed.");
+        vm.ImportSummary.Should().Be("Imported 95 connections. 5 failed.");
     }
 
     [Fact]

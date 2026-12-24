@@ -26,7 +26,7 @@
                             <ContentPresenter ContentSource="Header" Margin="0,6,0,10"
                                               TextElement.Foreground="{TemplateBinding Foreground}" />
                             <Border x:Name="Line" Height="2" CornerRadius="1" VerticalAlignment="Bottom"
-                                    Background="{DynamicResource SystemAccentColorPrimaryBrush}"
+                                    Background="{DynamicResource AccentTextFillColorPrimaryBrush}"
                                     Visibility="Hidden" />
                         </Grid>
                         <ControlTemplate.Triggers>
@@ -54,7 +54,7 @@
 
         <!-- Tab 1: General -->
         <TabItem Header="General">
-            <StackPanel Margin="{StaticResource DialogContentMargin}" MinHeight="320">
+            <StackPanel Margin="{StaticResource DialogTabMargin}" MinHeight="320">
                 <TextBlock Text="Name" Style="{StaticResource FieldLabelStyle}" />
                 <ui:TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
                     PlaceholderText="Leave empty to use the hostname" Margin="{StaticResource FormFieldSpacing}" />
@@ -88,7 +88,7 @@
 
         <!-- Tab 2: Credentials (D-11, D-13, CONN-09) -->
         <TabItem Header="Credentials">
-            <StackPanel Margin="{StaticResource DialogContentMargin}" MinHeight="320">
+            <StackPanel Margin="{StaticResource DialogTabMargin}" MinHeight="320">
                 <TextBlock Text="Credential mode" Style="{StaticResource FieldLabelStyle}" />
                 <!--
                      Explicit ItemTemplate forces SelectionBoxItem (collapsed visual)
@@ -193,7 +193,7 @@
 
         <!-- Tab 3: Display -->
         <TabItem Header="Display">
-            <StackPanel Margin="{StaticResource DialogContentMargin}" MinHeight="320">
+            <StackPanel Margin="{StaticResource DialogTabMargin}" MinHeight="320">
                 <TextBlock Text="Resolution" Style="{StaticResource FieldLabelStyle}" />
                 <Grid Margin="0,0,0,4">
                     <Grid.ColumnDefinitions>
@@ -222,7 +222,7 @@
 
         <!-- Tab 4: Advanced -->
         <TabItem Header="Advanced">
-            <StackPanel Margin="{StaticResource DialogContentMargin}" MinHeight="320">
+            <StackPanel Margin="{StaticResource DialogTabMargin}" MinHeight="320">
                 <DockPanel>
                     <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding WarnIfNotVerified}"
                         AutomationProperties.Name="Warn when the server can't be verified" />
@@ -244,7 +244,7 @@
         <!-- Tab 5: Notes -->
         <TabItem Header="Notes">
             <ui:TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
-                TextWrapping="Wrap" MinHeight="320" Margin="{StaticResource DialogContentMargin}"
+                TextWrapping="Wrap" MinHeight="320" Margin="{StaticResource DialogTabMargin}"
                 VerticalScrollBarVisibility="Auto"
                 PlaceholderText="Add notes about this connection…" />
         </TabItem>

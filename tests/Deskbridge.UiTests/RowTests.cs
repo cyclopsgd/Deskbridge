@@ -1,6 +1,6 @@
 namespace Deskbridge.UiTests;
 
-/// <summary>Keys, clicks and menus on the rows of the list, and the properties below it.</summary>
+/// <summary>Keys, clicks, buttons and menus on the rows of the list.</summary>
 public sealed class RowTests
 {
     private static void Setup(Ui.Options o)
@@ -64,7 +64,6 @@ public sealed class RowTests
         await ui.MouseClick(ui.Row("back"));
         await ui.Press(Key.Escape, on: ui.Row("back"));
         ui.Tree.SelectedItems.Should().BeEmpty();
-        Ui.TextIn(ui.Window).Should().Contain("Select a connection");
     });
 
     [Fact]
@@ -86,7 +85,7 @@ public sealed class RowTests
 
         await ui.Menu("back", "Move to…", "Lab");
         OnDisk(ui, "back").GroupId.Should().Be(ui.Store.GetGroups().Single(g => g.Name == "Lab").Id);
-        await ui.Menu("back", "Move to…", "(Root)");
+        await ui.Menu("back", "Move to…", "(No group)");
         OnDisk(ui, "back").GroupId.Should().BeNull();
 
         await ui.Menu("jump", "Connect");
@@ -96,15 +95,15 @@ public sealed class RowTests
     [Fact]
     public Task TheMenuOfAFolder() => Run(async ui =>
     {
-        await ui.Menu("Web", "Connect All");
+        await ui.Menu("Web", "Connect all");
         await Ui.Until(() => ui.Server.Sessions.Count(s => s.IsConnected) == 2, "both sessions");
         await ui.Settle();
         ui.Visible().Should().ContainSingle();
 
-        await ui.Menu("Web", "Disconnect All");
+        await ui.Menu("Web", "Disconnect all");
         await Ui.Until(() => ui.Main.Tabs.Count == 0, "the tabs to close");
 
-        await ui.Menu("Web", "New Connection");
+        await ui.Menu("Web", "New connection");
         var dialog = await ui.WaitForDialog<ConnectionEditorDialog>();
         await ui.Type(ui.Named<TextBox>("Required: hostname or IP address", dialog), "third.example");
         await ui.Click("Save");
@@ -161,7 +160,7 @@ public sealed class RowTests
     [Fact]
     public Task ANewFolder_WithALogin_IsUsedByWhatIsInIt() => Run(async ui =>
     {
-        await ui.Menu("Web", "New Group");
+        await ui.Menu("Web", "New group");
         var dialog = await ui.WaitForDialog<GroupEditorDialog>();
         await ui.Type(ui.Named<TextBox>("Group name", dialog), "Inner");
         await ui.Type(ui.Named<TextBox>("username", dialog), "alice");
@@ -191,42 +190,71 @@ public sealed class RowTests
         ui.OnDisk().GetGroups().Should().HaveCount(2);
     });
 
-    [Fact]
-    public Task EveryFieldBelowTheList_IsSaved_AndShownAsSaved() => Run(async ui =>
+    /// <summary>Clicks one of the buttons that a row shows while the mouse is on it.</summary>
+    private static async Task ClickOnRow(Ui ui, string row, string button)
     {
-        await ui.MouseClick(ui.Row("jump"));
-        await Change("ConnectionNameTextBox", " Jump host ");
-        await Change("HostnameTextBox", "new.example");
-        await Change("PortTextBox", "3390");
-        await Change("UsernameTextBox", @"CORP\alice");
+        var buttons = Ui.Find<StackPanel>(ui.Row(row)).First(p => p.Name == "RowButtons");
+        buttons.Visibility = Visibility.Visible;
+        await ui.Settle();
+        await ui.Click(button, buttons);
+    }
+
+    private static async Task<ConnectionEditorDialog> Edit(Ui ui, string name)
+    {
+        await ClickOnRow(ui, name, "Edit");
+        return await ui.WaitForDialog<ConnectionEditorDialog>();
+    }
+
+    private static Task ShowTab(Ui ui, string header)
+    {
+        Ui.Find<TabItem>(ui.Dialog!).Single(t => (string)t.Header == header).IsSelected = true;
+        return ui.Settle();
+    }
+
+    [Fact]
+    public Task ThePencil_EditsTheConnection() => Run(async ui =>
+    {
+        var editor = await Edit(ui, "jump");
+        await ui.Type(ui.Named<TextBox>("Leave empty to use the hostname", editor), " Jump host ");
+        await ui.Type(ui.Named<TextBox>("Required: hostname or IP address", editor), "new.example");
+        await ui.Click("Save");
+        await ui.WaitForNoDialog();
 
         ui.Rows().Should().Contain("Jump host");
-        Text("UsernameTextBox").Should().Be("alice");
-        Text("DomainTextBox").Should().Be("CORP");
-        await Change("DomainTextBox", "LAB");
-
         var saved = OnDisk(ui, "Jump host");
-        (saved.Hostname, saved.Port, saved.Username, saved.Domain).Should().Be(("new.example", 3390, "alice", "LAB"));
-        saved.DisplaySettings!.Width.Should().Be(1600, "what is not shown here stays");
-        var login = ui.Credentials.GetForConnection(saved)!;
-        (login.UserName, login.Domain, login.Password).Should().Be(("alice", "LAB", "secret"));
+        (saved.Hostname, saved.Port, saved.Username).Should().Be(("new.example", 3389, "bob"));
+        saved.DisplaySettings!.Width.Should().Be(1600);
+        ui.Credentials.GetForConnection(saved)!.Password.Should().Be("secret");
+    });
 
-        // Another row and back: the fields are filled from what was saved.
-        await ui.MouseClick(ui.Row("front"));
-        Text("HostnameTextBox").Should().Be("front.example");
-        await ui.MouseClick(ui.Row("Jump host"));
-        string.Join(' ', Text("HostnameTextBox"), Text("PortTextBox"), Text("UsernameTextBox"), Text("DomainTextBox"))
-            .Should().Be("new.example 3390 alice LAB");
+    [Fact]
+    public Task TheThreeDots_OpenTheMenuOfTheirRow() => Run(async ui =>
+    {
+        await ui.MouseClick(ui.Row("jump"));
 
-        await Change("ConnectionNameTextBox", "");
-        Text("ConnectionNameTextBox").Should().Be("new.example", "a connection without a name is called after its host");
+        await ClickOnRow(ui, "Web", "More");
 
-        string Text(string field) => ui.Field<TextBox>(field).Text;
-        async Task Change(string field, string text)
-        {
-            await ui.Type(ui.Field<TextBox>(field), text);
-            await ui.Press(Key.Enter, on: ui.Field<TextBox>(field));
-        }
+        var menu = MenuOnScreen();
+        menu.Items.OfType<MenuItem>().Select(i => (string)i.Header).Should().Contain("New connection").And.Contain("Connect all");
+        ui.Tree.SelectedItems.Should().ContainSingle().Which.Name.Should().Be("Web");
+        menu.IsOpen = false;
+    });
+
+    private static ContextMenu MenuOnScreen() => PresentationSource.CurrentSources.OfType<System.Windows.Interop.HwndSource>()
+        .Where(s => s.RootVisual is not null).SelectMany(s => Ui.Find<ContextMenu>(s.RootVisual)).Single(m => m.IsOpen);
+
+    [Fact]
+    public Task TheAddButton_HasWhatCanBeAdded() => Run(async ui =>
+    {
+        await ui.Click("Add");
+
+        var menu = MenuOnScreen();
+        menu.Items.OfType<MenuItem>().Select(i => i.Header).Should().Equal("New connection", "New group", "Import connections…");
+        menu.Items.OfType<MenuItem>().Should().OnlyContain(i => i.Command != null);
+        menu.Items.OfType<MenuItem>().ElementAt(1).Command.Execute(null);
+        menu.IsOpen = false;
+        await ui.WaitForDialog<GroupEditorDialog>();
+        await ui.Click("Cancel");
     });
 
     [Fact]
@@ -239,37 +267,24 @@ public sealed class RowTests
         await Ui.Until(() => ui.Rows().Contains("added"), "the new row");
 
         ui.Tree.SelectedItems.Should().ContainSingle().Which.Name.Should().Be("jump");
-        ui.Field<TextBox>("HostnameTextBox").Text.Should().Be("jump.example");
     });
 
     [Fact]
-    public Task APortThatIsNoNumber_IsTakenBack_AndExplained() => Run(async ui =>
-    {
-        await ui.MouseClick(ui.Row("jump"));
-        var port = ui.Field<TextBox>("PortTextBox");
-
-        await ui.Type(port, "abc");
-        await ui.Press(Key.Enter, on: port);
-
-        port.Text.Should().Be("3389");
-        ui.Main.ToastStack.Items.Should().ContainSingle(t => t.Message.Contains("must be a number"));
-        OnDisk(ui, "jump").Port.Should().Be(3389);
-    });
-
-    [Fact]
-    public Task RenamingAFolderBelowTheList_NeedsAName() => Run(async ui =>
+    public Task F2_RenamesAFolder_WhichNeedsAName() => Run(async ui =>
     {
         await ui.MouseClick(ui.Row("Web"));
-        var name = ui.Field<TextBox>("GroupNameTextBox");
-
-        await ui.Type(name, "Websites");
-        await ui.Press(Key.Enter, on: name);
-        ui.Rows().Should().Contain("Websites");
-        ui.OnDisk().GetGroups().Should().Contain(g => g.Name == "Websites");
+        await ui.Press(Key.F2, on: ui.Row("Web"));
+        var editor = await ui.WaitForDialog<GroupEditorDialog>();
+        var name = ui.Named<TextBox>("Group name", editor);
 
         await ui.Type(name, "");
-        await ui.Press(Key.Enter, on: name);
-        name.Text.Should().Be("Websites");
+        await ui.Click("Save");
+        ui.Dialog.Should().BeSameAs(editor);
+
+        await ui.Type(name, "Websites");
+        await ui.Click("Save");
+        await ui.WaitForNoDialog();
+        ui.Rows().Should().Contain("Websites").And.NotContain("Web");
         ui.OnDisk().GetGroups().Should().Contain(g => g.Name == "Websites");
     });
 
@@ -279,9 +294,10 @@ public sealed class RowTests
         ui.Tree.SearchText = "front";
         await Ui.Until(() => ui.Rows().SequenceEqual(["Web", "front"]), "the search");
         await ui.MouseClick(ui.Row("Web"));
-        var name = ui.Field<TextBox>("GroupNameTextBox");
-        await ui.Type(name, "Websites");
-        await ui.Press(Key.Enter, on: name);
+        await ui.Press(Key.F2, on: ui.Row("Web"));
+        await ui.Type(ui.Named<TextBox>("Group name", await ui.WaitForDialog<GroupEditorDialog>()), "Websites");
+        await ui.Click("Save");
+        await ui.WaitForNoDialog();
 
         ui.Tree.SearchText = "";
         await ui.Settle();
@@ -294,7 +310,7 @@ public sealed class RowTests
     {
         ui.Credentials.StoreForGroup(ui.Store.GetGroups().Single(g => g.Name == "Web").Id, "alice", null, "secret");
 
-        await ui.Menu("Web", "New Connection");
+        await ui.Menu("Web", "New connection");
         var editor = (ConnectionEditorViewModel)(await ui.WaitForDialog<ConnectionEditorDialog>()).DataContext;
         editor.InheritedFromMessage.Should().Contain("from Web");
 
@@ -304,68 +320,62 @@ public sealed class RowTests
     });
 
     [Fact]
-    public Task EscapeInAQuickEdit_PutsTheOldTextBack() => Run(async ui =>
+    public Task Cancel_KeepsWhatWasSaved() => Run(async ui =>
     {
-        await ui.MouseClick(ui.Row("jump"));
-        var host = ui.Field<TextBox>("HostnameTextBox");
-        await ui.Type(host, "typo");
-        await ui.Press(Key.Escape, on: host);
-        await ui.Leave(host, ui.Field<TextBox>("PortTextBox"));
+        var editor = await Edit(ui, "jump");
+        await ui.Type(ui.Named<TextBox>("Required: hostname or IP address", editor), "typo");
+        await ui.Click("Cancel");
+        await ui.WaitForNoDialog();
 
-        host.Text.Should().Be("jump.example");
         OnDisk(ui, "jump").Hostname.Should().Be("jump.example");
+        ui.Store.GetAll().Single(c => c.Name == "jump").Hostname.Should().Be("jump.example");
     });
 
     [Fact]
-    public Task AQuickEditThatCannotBeSaved_IsTakenBack_AndSaysSo() => Run(async ui =>
+    public Task AnEditThatCannotBeSaved_SaysSo_AndChangesNothing() => Run(async ui =>
     {
-        await ui.MouseClick(ui.Row("jump"));
-        var host = ui.Field<TextBox>("HostnameTextBox");
+        var editor = await Edit(ui, "jump");
+        await ui.Type(ui.Named<TextBox>("Required: hostname or IP address", editor), "other.example");
         Directory.CreateDirectory(ui.ConnectionsFile + ".tmp");  // in the way of the file it writes first
 
-        await ui.Type(host, "other.example");
-        await ui.Press(Key.Enter, on: host);
+        await ui.Click("Save");
 
-        host.Text.Should().Be("jump.example");
+        (Ui.TextIn(ui.Window) + string.Join(' ', ui.Main.ToastStack.Items.Select(t => t.Title + t.Message)))
+            .Should().MatchRegex("(?i)not (be )?saved|could not be written");
         ui.Store.GetAll().Single(c => c.Name == "jump").Hostname.Should().Be("jump.example");
-        ui.Main.ToastStack.Items.Should().ContainSingle(t => t.Title == "Change not saved");
+        OnDisk(ui, "jump").Hostname.Should().Be("jump.example");
+        if (ui.Dialog is not null) await ui.Click("Cancel");
     });
 
     [Fact]
-    public Task APasswordBelowTheList_CanBeChanged_Cancelled_AndRemoved() => Run(async ui =>
+    public Task ASavedPassword_CanBeChanged_AndRemoved() => Run(async ui =>
     {
         var jump = ui.Connection("jump");
-        await ui.MouseClick(ui.Row("jump"));
         string? Saved() => ui.Credentials.GetForConnection(jump)?.Password;
 
-        await Change("wrong", Key.Escape);
-        Saved().Should().Be("secret");
-        await Change("better", Key.Enter);
+        var editor = await Edit(ui, "jump");
+        await ShowTab(ui, "Credentials");
+        await ui.Click("Change");
+        foreach (var field in Ui.Find<Wpf.Ui.Controls.PasswordBox>(editor).Where(f => f.IsVisible)) field.Password = "better";
+        await ui.Click("Save");
+        await ui.WaitForNoDialog();
         Saved().Should().Be("better");
 
-        await ui.Click("Remove the saved password");
+        await Edit(ui, "jump");
+        await ShowTab(ui, "Credentials");
+        await ui.Click("Remove");
+        await ui.Click("Save");
+        await ui.WaitForNoDialog();
         Saved().Should().BeNull();
-        ui.Named<System.Windows.Controls.Button>("No password").IsVisible.Should().BeTrue();
-
-        async Task Change(string password, Key end)
-        {
-            ui.Tree.StartQuickPasswordChange();
-            await ui.Settle();
-            var box = ui.Field<Wpf.Ui.Controls.PasswordBox>("QuickPasswordBox");
-            Keyboard.Focus(box);
-            box.Password = password;
-            await ui.Press(end, on: box);
-            box.IsVisible.Should().BeFalse();
-        }
     });
 
     [Fact]
-    public Task ChoosingWhereTheLoginComesFrom_IsSaved_AndPromptForgetsThePassword() => Run(async ui =>
+    public Task AskingEveryTime_ForgetsTheSavedPassword() => Run(async ui =>
     {
-        await ui.MouseClick(ui.Row("jump"));
-
-        ui.Field<ComboBox>("CredentialModeCombo").SelectedValue = CredentialMode.Prompt;
-        await ui.Settle();
+        var editor = await Edit(ui, "jump");
+        ((ConnectionEditorViewModel)editor.DataContext).CredentialMode = CredentialMode.Prompt;
+        await ui.Click("Save");
+        await ui.WaitForNoDialog();
 
         OnDisk(ui, "jump").CredentialMode.Should().Be(CredentialMode.Prompt);
         ui.Credentials.GetForConnection(ui.Connection("jump")).Should().BeNull();

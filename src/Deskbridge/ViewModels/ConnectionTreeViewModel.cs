@@ -103,119 +103,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
     public partial ObservableCollection<TreeItemViewModel> SelectedItems { get; set; } = [];
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsConnectionSelected))]
-    [NotifyPropertyChangedFor(nameof(IsGroupSelected))]
-    [NotifyPropertyChangedFor(nameof(SelectedItemCredentialMode))]
-    [NotifyPropertyChangedFor(nameof(IsQuickCredentialFieldsVisible))]
-    [NotifyPropertyChangedFor(nameof(IsQuickCredentialFieldsEnabled))]
-    [NotifyPropertyChangedFor(nameof(IsQuickPasswordVisible))]
-    [NotifyPropertyChangedFor(nameof(HasStoredCredential))]
-    [NotifyPropertyChangedFor(nameof(ShowQuickPasswordButton))]
-    [NotifyPropertyChangedFor(nameof(ShowQuickPasswordField))]
-    [NotifyPropertyChangedFor(nameof(ShowQuickPasswordCancel))]
-    [NotifyPropertyChangedFor(nameof(ShowQuickNoPassword))]
     public partial TreeItemViewModel? PrimarySelectedItem { get; set; }
-
-    /// <summary>
-    /// Bridge property for the quick properties CredentialMode ComboBox.
-    /// Binding directly to <c>PrimarySelectedItem.CredentialMode</c> caused the
-    /// ComboBox's SelectionBoxItem to render placeholder glyphs ("- - -") when
-    /// collapsed; the ViewModel-owned bridge mirrors the pattern used by the
-    /// editor dialog ComboBox and renders the selected display text correctly.
-    /// </summary>
-    public CredentialMode SelectedItemCredentialMode
-    {
-        get => (PrimarySelectedItem as ConnectionTreeItemViewModel)?.CredentialMode
-            ?? CredentialMode.Inherit;
-        set
-        {
-            if (PrimarySelectedItem is ConnectionTreeItemViewModel item && item.CredentialMode != value)
-            {
-                item.CredentialMode = value;
-                SaveConnectionFromQuickEdit(item);
-                OnPropertyChanged();
-                OnPropertyChanged(nameof(IsQuickCredentialFieldsVisible));
-                OnPropertyChanged(nameof(IsQuickCredentialFieldsEnabled));
-                OnPropertyChanged(nameof(IsQuickPasswordVisible));
-                RefreshStoredCredentialState();
-            }
-        }
-    }
-
-    /// <summary>
-    /// True only when CredentialMode is Own — password field in quick properties
-    /// is only shown in Own mode since showing empty/disabled password fields in
-    /// Inherit/Prompt modes is confusing.
-    /// </summary>
-    public bool IsQuickPasswordVisible =>
-        SelectedItemCredentialMode == CredentialMode.Own;
-
-    private bool _isQuickChangingPassword;
-
-    public bool ShowQuickPasswordButton =>
-        IsQuickPasswordVisible && HasStoredCredential && !_isQuickChangingPassword;
-
-    public bool ShowQuickPasswordField =>
-        IsQuickPasswordVisible && _isQuickChangingPassword;
-
-    public bool ShowQuickPasswordCancel => _isQuickChangingPassword;
-
-    public bool ShowQuickNoPassword =>
-        IsQuickPasswordVisible && !HasStoredCredential && !_isQuickChangingPassword;
-
-    public void StartQuickPasswordChange()
-    {
-        _isQuickChangingPassword = true;
-        RefreshStoredCredentialState();
-    }
-
-    public void CancelQuickPasswordChange()
-    {
-        if (!_isQuickChangingPassword) return;
-        _isQuickChangingPassword = false;
-        RefreshStoredCredentialState();
-    }
-
-    /// <summary>Deletes the saved password of the selected connection.</summary>
-    [RelayCommand]
-    private void RemoveQuickPassword()
-    {
-        if (PrimarySelectedItem is not ConnectionTreeItemViewModel connVm) return;
-        if (_connectionStore.GetById(connVm.Id) is not { } model) return;
-        try
-        {
-            StoredLogin.Remove(_credentialService, model);
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "Failed to delete the password of connection {ConnectionId}", model.Id);
-            ShowError("Password not removed", "Windows Credential Manager did not delete it.");
-        }
-        _isQuickChangingPassword = false;
-        RefreshStoredCredentialState();
-    }
-
-    public void RefreshStoredCredentialState()
-    {
-        OnPropertyChanged(nameof(HasStoredCredential));
-        OnPropertyChanged(nameof(ShowQuickPasswordButton));
-        OnPropertyChanged(nameof(ShowQuickPasswordField));
-        OnPropertyChanged(nameof(ShowQuickPasswordCancel));
-        OnPropertyChanged(nameof(ShowQuickNoPassword));
-    }
-
-    public void RefreshQuickProperties()
-    {
-        _isQuickChangingPassword = false;
-        OnPropertyChanged(nameof(PrimarySelectedItem));
-        OnPropertyChanged(nameof(IsConnectionSelected));
-        OnPropertyChanged(nameof(IsGroupSelected));
-        OnPropertyChanged(nameof(SelectedItemCredentialMode));
-        OnPropertyChanged(nameof(IsQuickPasswordVisible));
-        OnPropertyChanged(nameof(IsQuickCredentialFieldsVisible));
-        OnPropertyChanged(nameof(IsQuickCredentialFieldsEnabled));
-        RefreshStoredCredentialState();
-    }
 
     /// <summary>Selects one item, for example the connection that was just added.</summary>
     private void SelectById(Guid itemId)
@@ -253,91 +141,22 @@ public partial class ConnectionTreeViewModel : ObservableObject
         return null;
     }
 
-    public bool HasStoredCredential
-    {
-        get
-        {
-            if (PrimarySelectedItem is not ConnectionTreeItemViewModel item) return false;
-            if (SelectedItemCredentialMode != CredentialMode.Own) return false;
-            try
-            {
-                var lookup = new ConnectionModel { Id = item.Id };
-                return _credentialService.GetForConnection(lookup) is not null;
-            }
-            catch { return false; }
-        }
-    }
-
-    /// <summary>
-    /// True when the current selection's CredentialMode is Inherit or Own (i.e.
-    /// the Username/Domain fields should be visible). Prompt hides them because
-    /// credentials are requested at connect time.
-    /// </summary>
-    public bool IsQuickCredentialFieldsVisible =>
-        SelectedItemCredentialMode != CredentialMode.Prompt;
-
-    /// <summary>
-    /// True only when the current selection's CredentialMode is Own (i.e. the
-    /// Username/Domain fields should be editable). In Inherit mode the fields
-    /// are visible but disabled, matching the editor dialog behavior.
-    /// </summary>
-    public bool IsQuickCredentialFieldsEnabled =>
-        SelectedItemCredentialMode == CredentialMode.Own;
-
     [ObservableProperty]
     public partial string SearchText { get; set; } = string.Empty;
 
-    [ObservableProperty]
-    public partial bool IsQuickPropertiesExpanded { get; set; } = true;
-
-    /// <summary>Phase 9 (D-01): Connection card expand/collapse state.</summary>
-    [ObservableProperty]
-    public partial bool IsConnectionCardExpanded { get; set; } = true;
-
-    /// <summary>Phase 9 (D-01): Credentials card expand/collapse state.</summary>
-    [ObservableProperty]
-    public partial bool IsCredentialsCardExpanded { get; set; } = true;
-
-    /// <summary>
-    /// Phase 9 (PROP-02): live connection state for the currently selected connection.
-    /// Null when a group is selected, nothing is selected, or the connection has no
-    /// active tab. Drives the status dot color in the panel header (D-03).
-    /// </summary>
-    [ObservableProperty]
-    public partial TabState? SelectedConnectionState { get; set; }
-
-    // Local cache of connection states so re-selecting a connection shows the
-    // correct state without querying TabHostManager internals.
+    // Rebuilding the list makes new rows, which get their dot from here.
     private readonly Dictionary<Guid, TabState> _connectionStateMap = new();
 
-    // Display-friendly options for the CredentialMode ComboBox in the quick properties
-    // panel. Raw Enum.GetValues() binding rendered as placeholder glyphs ("- - -") under
-    // the WPF-UI ComboBox template, so we expose typed display wrappers. See
-    // ConnectionEditorViewModel.CredentialModes for the same pattern.
-    public IReadOnlyList<CredentialModeOption> CredentialModes { get; } = new[]
-    {
-        new CredentialModeOption(CredentialMode.Inherit, "Inherit"),
-        new CredentialModeOption(CredentialMode.Own, "Own"),
-        new CredentialModeOption(CredentialMode.Prompt, "Prompt"),
-    };
-
-    // Quick properties (computed from PrimarySelectedItem)
-    public bool IsConnectionSelected => PrimarySelectedItem is ConnectionTreeItemViewModel;
-    public bool IsGroupSelected => PrimarySelectedItem is GroupTreeItemViewModel;
-
-    /// <summary>Phase 9 (D-02): apply persisted card expand/collapse state from AppSettings.</summary>
+    /// <summary>Closes the folders that were closed when the app was last used.</summary>
     public void ApplyPropertiesPanelSettings(PropertiesPanelRecord settings)
     {
-        IsConnectionCardExpanded = settings.IsConnectionCardExpanded;
-        IsCredentialsCardExpanded = settings.IsCredentialsCardExpanded;
         _collapsedGroups = [.. settings.CollapsedGroups ?? []];
         foreach (var group in AllGroups(_fullTree)) group.IsExpanded = !_collapsedGroups.Contains(group.Id);
     }
 
-    /// <summary>Phase 9 (D-02): capture current card state for persistence.</summary>
+    /// <summary>What to save for <see cref="ApplyPropertiesPanelSettings"/>.</summary>
     public PropertiesPanelRecord GetPropertiesPanelSettings() =>
-        new(IsConnectionCardExpanded, IsCredentialsCardExpanded,
-            CollapsedGroupIds() is { Count: > 0 } collapsed ? collapsed.ToList() : null);
+        new(CollapsedGroups: CollapsedGroupIds() is { Count: > 0 } collapsed ? collapsed.ToList() : null);
 
     private HashSet<Guid> CollapsedGroupIds()
     {
@@ -354,22 +173,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
     internal void ShowError(string title, string message) =>
         _snackbarService.Show(title, message, ControlAppearance.Danger, null, TimeSpan.FromSeconds(6));
 
-    /// <summary>Phase 9 (PROP-02): refresh status dot when selection changes.</summary>
-    partial void OnPrimarySelectedItemChanged(TreeItemViewModel? value)
-    {
-        _isQuickChangingPassword = false;
-
-        if (value is ConnectionTreeItemViewModel conn)
-        {
-            SelectedConnectionState = _connectionStateMap.TryGetValue(conn.Id, out var state)
-                ? state : null;
-        }
-        else
-        {
-            SelectedConnectionState = null;
-        }
-    }
-
     private void OnTabStateChanged(TabStateChangedEvent evt)
     {
         _ui.Run(() =>
@@ -380,12 +183,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
             var treeItem = FindItemById(_fullTree, evt.ConnectionId) as ConnectionTreeItemViewModel;
             if (treeItem is not null)
                 treeItem.ConnectionState = evt.State;
-
-            if (PrimarySelectedItem is ConnectionTreeItemViewModel conn
-                && conn.Id == evt.ConnectionId)
-            {
-                SelectedConnectionState = evt.State;
-            }
         });
     }
 
@@ -402,8 +199,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
     {
         _connectionStateMap.Remove(connectionId);
         if (FindItemById(_fullTree, connectionId) is ConnectionTreeItemViewModel item) item.ConnectionState = null;
-        if (PrimarySelectedItem is ConnectionTreeItemViewModel selected && selected.Id == connectionId)
-            SelectedConnectionState = null;
     }
 
     /// <summary>
@@ -462,7 +257,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
         // The row on screen if there is one: a search has folder rows of its own.
         TreeItemViewModel? Find(Guid id) => FindItemById(RootItems, id) ?? FindItemById(_fullTree, id);
         Select(selected.Select(Find).OfType<TreeItemViewModel>().ToList(), primary is { } p ? Find(p) : null);
-        RefreshQuickProperties();
     }
 
     private ObservableCollection<TreeItemViewModel> MapToViewModels(
@@ -596,71 +390,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
         }
     }
 
-    // --- Quick properties inline edit ---
-
-    /// <summary>
-    /// Saves what was typed in the quick properties panel. Returns false, puts the saved values
-    /// back and says why when it could not.
-    /// </summary>
-    public bool SaveConnectionFromQuickEdit(ConnectionTreeItemViewModel connVm)
-    {
-        if (_connectionStore.GetById(connVm.Id) is not { } saved) return false;
-
-        var edited = saved.Clone();
-        edited.Hostname = connVm.Hostname?.Trim() ?? "";
-        edited.Name = string.IsNullOrWhiteSpace(connVm.Name) ? edited.Hostname : connVm.Name.Trim();
-        edited.Port = connVm.Port;
-        (edited.Username, edited.Domain) = StoredLogin.Clean(connVm.Username, connVm.Domain);
-        edited.CredentialMode = connVm.CredentialMode;
-
-        // Validate port range (T-03-07)
-        var problem = edited.Hostname.Length == 0 ? "The hostname can't be empty."
-            : edited.Port is < 1 or > 65535 ? "The port must be between 1 and 65535."
-            : null;
-        if (problem is not null)
-        {
-            CopyToItem(saved, connVm);
-            ShowError("Change not saved", problem);
-            return false;
-        }
-
-        if (SameValues(edited, saved))
-        {
-            CopyToItem(saved, connVm);
-            return true;
-        }
-
-        try
-        {
-            _connectionStore.Save(edited);
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "Quick edit of connection {ConnectionId} could not be saved", saved.Id);
-            CopyToItem(saved, connVm);
-            ShowError("Change not saved", "The connections file could not be written.");
-            return false;
-        }
-
-        CopyToItem(edited, connVm);
-        SyncStoredLogin(edited);
-        return true;
-    }
-
-    private static bool SameValues(ConnectionModel a, ConnectionModel b) =>
-        (a.Name, a.Hostname, a.Port, a.Username ?? "", a.Domain ?? "", a.CredentialMode)
-        == (b.Name, b.Hostname, b.Port, b.Username ?? "", b.Domain ?? "", b.CredentialMode);
-
-    private static void CopyToItem(ConnectionModel from, ConnectionTreeItemViewModel to)
-    {
-        to.Name = from.Name;
-        to.Hostname = from.Hostname;
-        to.Port = from.Port;
-        to.Username = from.Username;
-        to.Domain = from.Domain;
-        to.CredentialMode = from.CredentialMode;
-    }
-
     /// <summary>Keeps the login saved in Windows the same as the connection's.</summary>
     private void SyncStoredLogin(ConnectionModel model)
     {
@@ -672,68 +401,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
         {
             Serilog.Log.Error(ex, "Failed to sync credentials for connection {ConnectionId}", model.Id);
             ShowError("Saved login not updated", "Windows Credential Manager did not accept the change.");
-        }
-    }
-
-    /// <summary>
-    /// Saves a password typed into the quick properties panel. Only for a connection with its own
-    /// login; an empty password is ignored. Returns whether it was saved.
-    /// </summary>
-    public bool SaveQuickPassword(string password)
-    {
-        if (string.IsNullOrEmpty(password)) return false;
-        if (PrimarySelectedItem is not ConnectionTreeItemViewModel { CredentialMode: CredentialMode.Own } connVm) return false;
-        if (_connectionStore.GetById(connVm.Id) is not { } model) return false;
-
-        try
-        {
-            _credentialService.StoreForConnection(model, connVm.Username ?? "", connVm.Domain, password);
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "Failed to store credentials for connection {ConnectionId} via quick-properties", model.Id);
-            ShowError("Password not saved", "Windows Credential Manager did not accept it.");
-            return false;
-        }
-        _isQuickChangingPassword = false;
-        RefreshStoredCredentialState();
-        return true;
-    }
-
-    /// <summary>Saves a folder renamed in the quick properties panel. An empty name is put back.</summary>
-    public bool SaveGroupFromQuickEdit(GroupTreeItemViewModel groupVm)
-    {
-        if (_connectionStore.GetGroupById(groupVm.Id) is not { } saved) return false;
-
-        var name = groupVm.Name?.Trim() ?? "";
-        if (name.Length == 0)
-        {
-            groupVm.Name = saved.Name;
-            ShowError("Change not saved", "The name can't be empty.");
-            return false;
-        }
-
-        groupVm.Name = name;
-        if (name == saved.Name) return true;
-        try
-        {
-            _connectionStore.SaveGroup(new ConnectionGroup
-            {
-                Id = saved.Id,
-                Name = name,
-                ParentGroupId = saved.ParentGroupId,
-                SortOrder = saved.SortOrder,
-            });
-            // While searching, the list shows copies of the folders.
-            if (FindItemById(_fullTree, saved.Id) is { } original) original.Name = name;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "Renaming group {GroupId} could not be saved", saved.Id);
-            groupVm.Name = saved.Name;
-            ShowError("Change not saved", "The connections file could not be written.");
-            return false;
         }
     }
 
@@ -786,7 +453,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
     // --- Commands ---
 
     [RelayCommand]
-    private Task NewConnectionAsync(Guid? defaultGroupId = null) => Guarded("New Connection", async () =>
+    private Task NewConnectionAsync(Guid? defaultGroupId = null) => Guarded("New connection", async () =>
     {
         var vm = _serviceProvider.GetRequiredService<ConnectionEditorViewModel>();
         vm.Initialize();
@@ -794,18 +461,12 @@ public partial class ConnectionTreeViewModel : ObservableObject
         await ShowConnectionEditorAsync(vm);
     });
 
-    /// <summary>Ctrl+T: connects to a computer once, without adding it to the list.</summary>
+    /// <summary>Asks for a file from mRemoteNG or Deskbridge and adds what is in it to the list.</summary>
     [RelayCommand]
-    private Task QuickConnectAsync() => Guarded("Quick Connect", async () =>
-    {
-        QuickConnectDialog? dialog = null;
-        var result = await _dialogs.TryShowAsync(host => dialog = new QuickConnectDialog(host));
-        if (result == ContentDialogResult.Primary && dialog?.Target is { } target)
-            _eventBus.Publish(new ConnectionRequestedEvent(target.ToConnection()));
-    });
+    private Task ImportAsync() => _serviceProvider.GetRequiredService<DataTransferActions>().ImportAsync();
 
     [RelayCommand]
-    private Task NewGroupAsync(Guid? parentGroupId = null) => Guarded("New Group", async () =>
+    private Task NewGroupAsync(Guid? parentGroupId = null) => Guarded("New group", async () =>
     {
         var vm = _serviceProvider.GetRequiredService<GroupEditorViewModel>();
         vm.Initialize();
@@ -1106,7 +767,7 @@ public partial class ConnectionTreeViewModel : ObservableObject
         if (models.Count < 2) return;
 
         // Build the available-group list (Id/DisplayName/Depth) for the Group ComboBox.
-        // IN-03: bulk Group edit is assign-only by design — the list intentionally has no "(Root)"
+        // IN-03: bulk Group edit is assign-only by design — the list intentionally has no "(No group)"
         // entry, so bulk edit can move connections INTO a group but cannot clear a group back to
         // root (use the context-menu "Move to..." for that).
         var availableGroups = GetAvailableGroupsForMove()
@@ -1163,12 +824,6 @@ public partial class ConnectionTreeViewModel : ObservableObject
             // (edits were applied to clones); the dialog surfaces the error InfoBar.
             return false;
         }
-    }
-
-    [RelayCommand]
-    private void ToggleQuickProperties()
-    {
-        IsQuickPropertiesExpanded = !IsQuickPropertiesExpanded;
     }
 
     [RelayCommand]

@@ -335,17 +335,53 @@ public sealed class KeyboardShortcutTests
         handled.Should().BeTrue();
     }
 
-    [Theory]
-    [InlineData(Key.N)]  // the editor for a new connection
-    [InlineData(Key.T)]  // Quick Connect
-    public void CtrlN_AndCtrlT_OpenTheirDialog(Key key)
+    [Fact]
+    public void CtrlN_OpensTheEditor()
     {
         // CMD-04. Which dialog it is gets checked in the UI tests, in the real window.
         var vm = BuildVm(out _, out _, out _, initialTabs: 0);
 
-        KeyboardShortcutRouter.TryRoute(vm, key, ModifierKeys.Control).Should().BeTrue();
+        KeyboardShortcutRouter.TryRoute(vm, Key.N, ModifierKeys.Control).Should().BeTrue();
 
         _dialogs.ReceivedWithAnyArgs(1).TryShowAsync(default!);
+    }
+
+    [Fact]
+    public void CtrlT_ShowsTheHomePage_ReadyToType()
+    {
+        var vm = BuildVm(out _, out _, out _, initialTabs: 0);
+        vm.ShowSettingsCommand.Execute(null);
+        var asked = 0;
+        vm.HomeBoxRequested += (_, _) => asked++;
+
+        KeyboardShortcutRouter.TryRoute(vm, Key.T, ModifierKeys.Control).Should().BeTrue();
+
+        (vm.IsHomeShown, asked).Should().Be((true, 1));
+    }
+
+    [Theory]
+    [InlineData(Key.W)]
+    [InlineData(Key.F4)]
+    public void CtrlW_OnTheSettingsPage_ClosesIt_AndNoSession(Key key)
+    {
+        var vm = BuildVm(out var tabs, out _, out _, initialTabs: 2);
+        vm.ShowSettingsCommand.Execute(null);
+
+        KeyboardShortcutRouter.TryRoute(vm, key, ModifierKeys.Control).Should().BeTrue();
+
+        vm.IsSettingsOpen.Should().BeFalse();
+        tabs.DidNotReceiveWithAnyArgs().CloseTabAsync(default);
+    }
+
+    [Fact]
+    public void CtrlW_OnTheHomePage_ClosesNothing()
+    {
+        var vm = BuildVm(out var tabs, out _, out _, initialTabs: 0);
+
+        KeyboardShortcutRouter.TryRoute(vm, Key.W, ModifierKeys.Control).Should().BeTrue("a session must not get the key");
+
+        tabs.DidNotReceiveWithAnyArgs().CloseTabAsync(default);
+        vm.IsHomeShown.Should().BeTrue();
     }
 
     [Fact]

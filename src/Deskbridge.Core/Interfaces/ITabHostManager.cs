@@ -26,7 +26,7 @@ public interface ITabHostManager
     /// <summary>Current live tab count. Drives D-09 15+ threshold.</summary>
     int ActiveCount { get; }
 
-    /// <summary>Currently active tab id (the one whose host has <c>Visibility.Visible</c>). Null when no tabs.</summary>
+    /// <summary>The tab whose session is on screen. Null when no tab is open, or while the home page or the settings are shown.</summary>
     Guid? ActiveId { get; }
 
     /// <summary>All known hosts. D-07 Close All / D-08 app shutdown.</summary>
@@ -34,6 +34,12 @@ public interface ITabHostManager
 
     /// <summary>Switch focus to an existing tab. Publishes <c>TabSwitchedEvent</c>. No-op if connection is not open.</summary>
     void SwitchTo(Guid connectionId);
+
+    /// <summary>
+    /// Takes the session off the screen and leaves every tab open, for the home page or the
+    /// settings. Publishes <c>TabSwitchedEvent</c> with <c>Guid.Empty</c>.
+    /// </summary>
+    void ShowNone();
 
     /// <summary>Close one tab via <see cref="IDisconnectPipeline"/>. D-06.</summary>
     Task CloseTabAsync(Guid connectionId);

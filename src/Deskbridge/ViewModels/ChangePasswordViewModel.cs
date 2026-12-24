@@ -39,7 +39,7 @@ public partial class ChangePasswordViewModel : ObservableObject
     [ObservableProperty]
     public partial bool IsSuccess { get; set; }
 
-    public string Title => IsPinMode ? "Change PIN" : "Change Password";
+    public string Title => IsPinMode ? "Change PIN" : "Change password";
     public string CurrentLabel => IsPinMode ? "Current PIN" : "Current password";
     public string NewLabel => IsPinMode ? "New PIN" : "New password";
     public string ConfirmLabel => IsPinMode ? "Confirm new PIN" : "Confirm new password";

@@ -39,7 +39,7 @@ public sealed class CommandPaletteService : ICommandPaletteService
         {
             new(
                 Id: "new-connection",
-                Title: "New Connection",
+                Title: "New connection",
                 Subtitle: null,
                 Aliases: new[] { "create", "add" },
                 Icon: SymbolRegular.Add24,
@@ -57,7 +57,7 @@ public sealed class CommandPaletteService : ICommandPaletteService
 
             new(
                 Id: "disconnect-all",
-                Title: "Disconnect All",
+                Title: "Disconnect all",
                 Subtitle: "Closes every open RDP tab",
                 Aliases: new[] { "close all", "end all" },
                 Icon: SymbolRegular.PlugDisconnected24,
@@ -66,8 +66,8 @@ public sealed class CommandPaletteService : ICommandPaletteService
 
             new(
                 Id: "quick-connect",
-                Title: "Quick Connect",
-                Subtitle: "Connect by typing a hostname",
+                Title: "Quick connect",
+                Subtitle: "Type a name or address",
                 Aliases: new[] { "qc", "connect to" },
                 Icon: SymbolRegular.PlugConnected24,
                 Shortcut: "Ctrl+T",
@@ -79,7 +79,7 @@ public sealed class CommandPaletteService : ICommandPaletteService
         {
             _commands.Add(new(
                 Id: "import-connections",
-                Title: "Import Connections",
+                Title: "Import connections",
                 Subtitle: "Import from mRemoteNG or other apps",
                 Aliases: new[] { "import", "migrate" },
                 Icon: SymbolRegular.ArrowImport24,
@@ -90,7 +90,7 @@ public sealed class CommandPaletteService : ICommandPaletteService
         {
             _commands.Add(new(
                 Id: "export-json",
-                Title: "Export Connections as JSON",
+                Title: "Export connections as JSON",
                 Subtitle: "Tree structure, no credentials",
                 Aliases: new[] { "export", "json", "backup" },
                 Icon: SymbolRegular.ArrowExportLtr24,
@@ -101,7 +101,7 @@ public sealed class CommandPaletteService : ICommandPaletteService
         {
             _commands.Add(new(
                 Id: "export-csv",
-                Title: "Export Connections as CSV",
+                Title: "Export connections as CSV",
                 Subtitle: "Flat list for spreadsheets",
                 Aliases: new[] { "export", "csv", "spreadsheet" },
                 Icon: SymbolRegular.ArrowExportLtr24,

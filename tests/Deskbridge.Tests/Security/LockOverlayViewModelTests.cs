@@ -23,7 +23,7 @@ public sealed class LockOverlayViewModelTests
 
         vm.IsFirstRun.Should().BeTrue();
         vm.BodyCopy.Should().Be("Set a master password to protect your connections. This password cannot be recovered — choose something memorable.");
-        vm.ButtonCopy.Should().Be("Set Password");
+        vm.ButtonCopy.Should().Be("Set password");
         vm.PasswordPlaceholder.Should().Be("New master password");
     }
 

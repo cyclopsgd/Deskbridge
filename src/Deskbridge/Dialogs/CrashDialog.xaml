@@ -8,10 +8,10 @@
     mc:Ignorable="d"
     Title="Something went wrong"
     DialogMaxWidth="480"
-    PrimaryButtonText="Copy Details"
+    PrimaryButtonText="Copy details"
     PrimaryButtonAppearance="Secondary"
     SecondaryButtonText="Restart"
-    CloseButtonText="Keep Working"
+    CloseButtonText="Keep working"
     CloseButtonAppearance="Primary">
 
     <ui:ContentDialog.Resources>

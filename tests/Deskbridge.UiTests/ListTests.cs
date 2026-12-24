@@ -39,49 +39,6 @@ public sealed class ListTests
     });
 
     [Fact]
-    public Task AQuickEdit_IsSavedWhenLeavingTheField() => Ui.Run(Setup, async ui =>
-    {
-        ui.Tree.SelectOnly(Item(ui, "jump"));
-        await ui.Settle();
-        var host = ui.Field<TextBox>("HostnameTextBox");
-
-        await ui.Type(host, "other.example");
-        await ui.Leave(host, ui.Field<TextBox>("PortTextBox"));
-
-        ui.OnDisk().GetAll().Single(c => c.Name == "jump").Hostname.Should().Be("other.example");
-    });
-
-    [Fact]
-    public Task AQuickEdit_ThenAnotherRow_SavesToTheRightConnection() => Ui.Run(Setup, async ui =>
-    {
-        ui.Tree.SelectOnly(Item(ui, "jump"));
-        await ui.Settle();
-
-        await ui.Type(ui.Field<TextBox>("HostnameTextBox"), "other.example");
-        await ui.MouseClick(ui.Row("back"));
-        ui.Tree.PrimarySelectedItem!.Name.Should().Be("back");
-
-        var disk = ui.OnDisk().GetAll();
-        disk.Single(c => c.Name == "jump").Hostname.Should().Be("other.example");
-        disk.Single(c => c.Name == "back").Hostname.Should().Be("back.example");
-        ui.Field<TextBox>("HostnameTextBox").Text.Should().Be("back.example");
-    });
-
-    [Fact]
-    public Task AQuickEditThatMakesNoSense_IsNotSaved() => Ui.Run(Setup, async ui =>
-    {
-        ui.Tree.SelectOnly(Item(ui, "jump"));
-        await ui.Settle();
-        var port = ui.Field<TextBox>("PortTextBox");
-
-        await ui.Type(port, "99999");
-        await ui.Leave(port, ui.Field<TextBox>("HostnameTextBox"));
-
-        ui.OnDisk().GetAll().Single(c => c.Name == "jump").Port.Should().Be(3389);
-        ui.Field<TextBox>("PortTextBox").Text.Should().Be("3389");
-    });
-
-    [Fact]
     public Task DeletingAGroup_AsksWithTheRealNumbers() => Ui.Run(Setup, async ui =>
     {
         ui.Tree.SelectOnly(Item(ui, "Web"));
@@ -104,10 +61,10 @@ public sealed class ListTests
     [Fact]
     public Task Search_ShowsMatchesInTheirFolder() => Ui.Run(Setup, async ui =>
     {
-        await ui.Type(ui.Named<TextBox>("Filter connections…"), "fron");
+        await ui.Type(ui.Named<TextBox>("Search"), "fron");
         await Ui.Until(() => ui.Rows().SequenceEqual(["Web", "front"]), "the search");
 
-        await ui.Type(ui.Named<TextBox>("Filter connections…"), "nothing");
+        await ui.Type(ui.Named<TextBox>("Search"), "nothing");
         await Ui.Until(() => ui.Rows().Count == 0, "the search");
         Ui.TextIn(ui.Window).Should().Contain("No matches");
     });
@@ -128,14 +85,15 @@ public sealed class ListTests
     });
 
     [Fact]
-    public Task QuickConnect_ChecksTheAddress_AsksForALogin_AndStaysOutOfTheList() => Ui.Run(Setup, async ui =>
+    public Task AnAddressOnTheHomePage_AsksForALogin_AndStaysOutOfTheList() => Ui.Run(Setup, async ui =>
     {
         await ui.Press(Key.T, ModifierKeys.Control);
-        var dialog = await ui.WaitForDialog<QuickConnectDialog>();
-        var box = ui.Named<TextBox>("Computer", dialog);
+        var box = ui.Named<TextBox>("Type a name or address");
+        box.IsKeyboardFocused.Should().BeTrue();
         await ui.Type(box, "two words");
-        await ui.Click("Connect");
-        ui.Dialog.Should().BeSameAs(dialog);
+        await ui.Press(Key.Enter);
+        Ui.TextIn(ui.Window).Should().Contain("Nothing in your list matches");
+        ui.Dialog.Should().BeNull();
 
         await ui.Type(box, "10.0.0.5:3390");
         await ui.Click("Connect");

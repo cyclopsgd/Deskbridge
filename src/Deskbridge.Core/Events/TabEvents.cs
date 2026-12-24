@@ -30,9 +30,8 @@ public record TabClosedEvent(Guid ConnectionId);
 /// <summary>
 /// Published by <c>ITabHostManager</c> (Phase 5) when the active tab
 /// changes. <paramref name="PreviousId"/> is <c>null</c> on the first tab open.
-/// <paramref name="ActiveId"/> is <c>Guid.Empty</c> when the last tab closes (no
-/// active tab). Subscribers (status bar / Phase 6 observability) treat
-/// <c>Guid.Empty</c> as "no active tab".
+/// <paramref name="ActiveId"/> is <c>Guid.Empty</c> when no session is on screen: the last
+/// tab closed, or the home page or the settings are shown instead.
 /// </summary>
 public record TabSwitchedEvent(Guid? PreviousId, Guid ActiveId);
 

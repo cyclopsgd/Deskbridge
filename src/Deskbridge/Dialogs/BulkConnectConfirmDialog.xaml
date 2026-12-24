@@ -5,7 +5,7 @@
     xmlns:local="clr-namespace:Deskbridge.Dialogs"
     Title="Connect all connections?"
     DialogMaxWidth="420"
-    PrimaryButtonText="Connect All"
+    PrimaryButtonText="Connect all"
     CloseButtonText="Cancel"
     PrimaryButtonAppearance="Primary"
     DefaultButton="Primary">

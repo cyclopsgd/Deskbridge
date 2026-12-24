@@ -1,3 +1,4 @@
+using System.IO;
 using Deskbridge.Core.Events;
 using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Models;
@@ -5,161 +6,123 @@ using Deskbridge.Core.Services;
 using Deskbridge.Core.Settings;
 using Deskbridge.Protocols.Rdp;
 using Deskbridge.Tests.Fakes;
+using Deskbridge.Tests.Logging;
 using Deskbridge.ViewModels;
-using NSubstitute;
 using Wpf.Ui;
 
 namespace Deskbridge.Tests.ViewModels;
 
-public class ConnectionTreeStateTrackingTests
+/// <summary>What the rows of the list remember: how each connection is doing, and which folders are closed.</summary>
+public sealed class ConnectionTreeStateTrackingTests : IDisposable
 {
+    private readonly TempDirScope _folder = new();
+    private readonly EventBus _bus = new();
+    private readonly ITabHostManager _tabs = Substitute.For<ITabHostManager>();
+    private readonly ConnectionGroup _group = new() { Name = "Production" };
+    private readonly ConnectionModel _dc;
+    private readonly ConnectionModel _sql = new() { Name = "sql", Hostname = "sql.example" };
     private readonly ConnectionTreeViewModel _sut;
-    private readonly IEventBus _bus;
 
     public ConnectionTreeStateTrackingTests()
     {
-        var connectionStore = Substitute.For<IConnectionStore>();
-        var connectionQuery = Substitute.For<IConnectionQuery>();
-        var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
-        var snackbarService = Substitute.For<ISnackbarService>();
-        var serviceProvider = Substitute.For<IServiceProvider>();
-        _bus = new EventBus();
-        var tabHostManager = Substitute.For<ITabHostManager>();
-
+        _dc = new ConnectionModel { Name = "dc", Hostname = "dc.example", GroupId = _group.Id };
+        var store = new JsonConnectionStore(Path.Combine(_folder.Path, "connections.json"));
+        store.SaveBatch([_dc, _sql], [_group]);
         _sut = new ConnectionTreeViewModel(
-            connectionStore, connectionQuery, credentialService,
-            contentDialogService, snackbarService, serviceProvider,
-            _bus, tabHostManager, new FakeDebouncer(),
+            store, new ConnectionQueryService(store), new InMemoryCredentials(),
+            Substitute.For<Deskbridge.Services.IDialogCoordinator>(), Substitute.For<ISnackbarService>(),
+            Substitute.For<IServiceProvider>(), _bus, _tabs, new FakeDebouncer(),
             Substitute.For<IWindowStateService>());
+        _sut.LoadTree();
     }
 
-    // --- SelectedConnectionState tracking ---
+    public void Dispose() => _folder.Dispose();
+
+    private GroupTreeItemViewModel Group => _sut.RootItems.OfType<GroupTreeItemViewModel>().Single();
+    private TabState? Dc => Group.Children.OfType<ConnectionTreeItemViewModel>().Single().ConnectionState;
+    private TabState? Sql => _sut.RootItems.OfType<ConnectionTreeItemViewModel>().Single().ConnectionState;
+
+    // --- The dot on a row ---
 
     [Fact]
-    public void SelectedConnectionState_IsNull_WhenNothingSelected()
+    public void ARow_HasNoState_UntilItIsOpened()
     {
-        _sut.SelectedConnectionState.Should().BeNull();
-    }
-
-    [Fact]
-    public void SelectedConnectionState_Updates_WhenTabStateChangedEvent_MatchesSelectedConnection()
-    {
-        var connId = Guid.NewGuid();
-        var connVm = new ConnectionTreeItemViewModel { Id = connId, Name = "Test" };
-        _sut.PrimarySelectedItem = connVm;
-
-        _bus.Publish(new TabStateChangedEvent(connId, TabState.Connected));
-
-        _sut.SelectedConnectionState.Should().Be(TabState.Connected);
+        Dc.Should().BeNull();
+        Sql.Should().BeNull();
     }
 
     [Fact]
-    public void SelectedConnectionState_Unchanged_WhenTabStateChangedEvent_DifferentConnection()
+    public void ARow_FollowsItsOwnTab_AndNoOther()
     {
-        var selectedId = Guid.NewGuid();
-        var otherId = Guid.NewGuid();
-        var connVm = new ConnectionTreeItemViewModel { Id = selectedId, Name = "Selected" };
-        _sut.PrimarySelectedItem = connVm;
+        _bus.Publish(new TabStateChangedEvent(_dc.Id, TabState.Connecting));
+        Dc.Should().Be(TabState.Connecting);
 
-        _bus.Publish(new TabStateChangedEvent(otherId, TabState.Connected));
+        _bus.Publish(new TabStateChangedEvent(_dc.Id, TabState.Connected));
+        Dc.Should().Be(TabState.Connected);
 
-        _sut.SelectedConnectionState.Should().BeNull();
+        Sql.Should().BeNull();
     }
 
     [Fact]
-    public void SelectedConnectionState_ClearsToNull_WhenConnectionClosedEvent()
+    public void ARow_LosesItsState_WhenTheTabIsClosed()
     {
-        var connId = Guid.NewGuid();
-        var connVm = new ConnectionTreeItemViewModel { Id = connId, Name = "Test" };
-        _sut.PrimarySelectedItem = connVm;
+        _bus.Publish(new TabStateChangedEvent(_dc.Id, TabState.Connected));
+        _bus.Publish(new TabStateChangedEvent(_sql.Id, TabState.Connected));
 
-        // First connect
-        _bus.Publish(new TabStateChangedEvent(connId, TabState.Connected));
-        _sut.SelectedConnectionState.Should().Be(TabState.Connected);
+        _bus.Publish(new TabClosedEvent(_dc.Id));
 
-        // Then close
-        var model = new ConnectionModel { Id = connId, Name = "Test", Hostname = "test.local" };
-        _bus.Publish(new ConnectionClosedEvent(model, DisconnectReason.UserInitiated));
-
-        _sut.SelectedConnectionState.Should().BeNull();
+        Dc.Should().BeNull();
+        Sql.Should().Be(TabState.Connected);
     }
 
     [Fact]
-    public void SelectedConnectionState_RestoresFromMap_WhenReselectingConnection()
+    public void ARow_LosesItsState_WhenTheConnectionEnds_UnlessItsTabIsStillThere()
     {
-        var connId = Guid.NewGuid();
-        var connVm = new ConnectionTreeItemViewModel { Id = connId, Name = "Test" };
+        _bus.Publish(new TabStateChangedEvent(_dc.Id, TabState.Connected));
+        _bus.Publish(new TabStateChangedEvent(_sql.Id, TabState.Reconnecting));
+        IProtocolHost? none = null;
+        _tabs.TryGetExistingTab(_sql.Id, out none).Returns(true);
 
-        // Publish state BEFORE selecting the connection
-        _bus.Publish(new TabStateChangedEvent(connId, TabState.Reconnecting));
+        _bus.Publish(new ConnectionClosedEvent(_dc, DisconnectReason.UserInitiated));
+        _bus.Publish(new ConnectionClosedEvent(_sql, DisconnectReason.Error));
 
-        // Now select — should pick up the cached state
-        _sut.PrimarySelectedItem = connVm;
-
-        _sut.SelectedConnectionState.Should().Be(TabState.Reconnecting);
+        Dc.Should().BeNull();
+        Sql.Should().Be(TabState.Reconnecting);
     }
 
     [Fact]
-    public void SelectedConnectionState_ClearsWhenGroupSelected()
+    public void ARow_KeepsItsState_WhenTheListIsBuiltAgain()
     {
-        var connId = Guid.NewGuid();
-        var connVm = new ConnectionTreeItemViewModel { Id = connId, Name = "Test" };
-        _sut.PrimarySelectedItem = connVm;
-        _bus.Publish(new TabStateChangedEvent(connId, TabState.Connected));
-        _sut.SelectedConnectionState.Should().Be(TabState.Connected);
+        _bus.Publish(new TabStateChangedEvent(_dc.Id, TabState.Reconnecting));
 
-        // Switch to a group
-        var groupVm = new GroupTreeItemViewModel { Id = Guid.NewGuid(), Name = "Group" };
-        _sut.PrimarySelectedItem = groupVm;
+        _sut.RefreshTree();
 
-        _sut.SelectedConnectionState.Should().BeNull();
+        Dc.Should().Be(TabState.Reconnecting);
+    }
+
+    // --- Closed folders, which are saved with the window ---
+
+    [Fact]
+    public void ClosedFolders_AreSaved_AndClosedAgainNextTime()
+    {
+        _sut.GetPropertiesPanelSettings().CollapsedGroups.Should().BeNull();
+        Group.IsExpanded = false;
+        var saved = _sut.GetPropertiesPanelSettings();
+        saved.CollapsedGroups.Should().Equal(_group.Id);
+
+        Group.IsExpanded = true;
+        _sut.ApplyPropertiesPanelSettings(saved);
+
+        Group.IsExpanded.Should().BeFalse();
     }
 
     [Fact]
-    public void SelectedConnectionState_ClearsWhenSelectionCleared()
+    public void FoldersAreOpen_WhenNothingWasSaved()
     {
-        var connId = Guid.NewGuid();
-        var connVm = new ConnectionTreeItemViewModel { Id = connId, Name = "Test" };
-        _sut.PrimarySelectedItem = connVm;
-        _bus.Publish(new TabStateChangedEvent(connId, TabState.Connected));
+        Group.IsExpanded = false;
 
-        _sut.PrimarySelectedItem = null;
+        _sut.ApplyPropertiesPanelSettings(PropertiesPanelRecord.Default);
 
-        _sut.SelectedConnectionState.Should().BeNull();
-    }
-
-    // --- Card expand/collapse settings ---
-
-    [Fact]
-    public void ApplyPropertiesPanelSettings_SetsCardExpandState()
-    {
-        var settings = new PropertiesPanelRecord(
-            IsConnectionCardExpanded: false,
-            IsCredentialsCardExpanded: false);
-
-        _sut.ApplyPropertiesPanelSettings(settings);
-
-        _sut.IsConnectionCardExpanded.Should().BeFalse();
-        _sut.IsCredentialsCardExpanded.Should().BeFalse();
-    }
-
-    [Fact]
-    public void GetPropertiesPanelSettings_ReturnsCurrentState()
-    {
-        _sut.IsConnectionCardExpanded = false;
-        _sut.IsCredentialsCardExpanded = true;
-
-        var result = _sut.GetPropertiesPanelSettings();
-
-        result.IsConnectionCardExpanded.Should().BeFalse();
-        result.IsCredentialsCardExpanded.Should().BeTrue();
-    }
-
-    [Fact]
-    public void CardExpandProperties_DefaultToTrue()
-    {
-        _sut.IsConnectionCardExpanded.Should().BeTrue();
-        _sut.IsCredentialsCardExpanded.Should().BeTrue();
+        Group.IsExpanded.Should().BeTrue();
     }
 }

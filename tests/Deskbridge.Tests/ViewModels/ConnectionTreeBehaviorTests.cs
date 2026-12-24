@@ -204,40 +204,4 @@ public sealed class ConnectionTreeBehaviorTests : IDisposable
         ConnectionTreeViewModel.DescribeDelete([Item("dc")], 0, 1).Content.Should().Contain("dc");
         ConnectionTreeViewModel.DescribeDelete([Item("dc"), Item("Lab")], 1, 2).Content.Should().Contain("1 group and 2 connections");
     }
-
-    // ------------------------------------------------------------------ quick properties
-
-    [Fact]
-    public void QuickPassword_IsSavedForTheSelectedConnection()
-    {
-        var jump = Saved("jump");
-        jump.CredentialMode = CredentialMode.Own;
-        jump.Username = "bob";
-        _store.Save(jump);
-        _tree.RefreshTree();
-        _tree.SelectOnly(Item("jump"));
-
-        _tree.SaveQuickPassword("secret").Should().BeTrue();
-
-        _credentials.GetForConnection(jump)!.Password.Should().Be("secret");
-        _credentials.GetForConnection(jump)!.UserName.Should().Be("bob");
-    }
-
-    [Fact]
-    public void QuickEdit_NewUserName_KeepsThePassword()
-    {
-        var jump = Saved("jump");
-        (jump.CredentialMode, jump.Username) = (CredentialMode.Own, "bob");
-        _store.Save(jump);
-        _credentials.StoreForConnection(jump, "bob", null, "secret");
-        _tree.RefreshTree();
-        var row = (ConnectionTreeItemViewModel)Item("jump");
-        row.Username = "alice";
-
-        _tree.SaveConnectionFromQuickEdit(row).Should().BeTrue();
-
-        Saved("jump").Username.Should().Be("alice");
-        var login = _credentials.GetForConnection(jump)!;
-        (login.UserName, login.Password).Should().Be(("alice", "secret"));
-    }
 }

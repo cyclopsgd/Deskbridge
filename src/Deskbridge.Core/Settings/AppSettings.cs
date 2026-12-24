@@ -60,7 +60,7 @@ public sealed record WindowStateRecord(
     /// <summary>Default window position / size for a fresh install. Chosen to fit a 1366×768 minimum screen comfortably.</summary>
     public static WindowStateRecord Default { get; } =
         new(X: 100, Y: 100, Width: 1200, Height: 800,
-            IsMaximized: false, SidebarOpen: true, SidebarWidth: 240);
+            IsMaximized: false, SidebarOpen: true, SidebarWidth: 276);
 }
 
 /// <summary>
@@ -95,16 +95,12 @@ public sealed record UpdateSettingsRecord(
 }
 
 /// <summary>
-/// Phase 9 (PROP-01): quick properties panel card expand/collapse state.
-/// Persisted in settings.json so card sections remember their state across
-/// app restarts. Null-coalesced to Default on load for backward compatibility
-/// with pre-Phase-9 settings.json files.
+/// What the connection list remembers until next time. Named after the properties panel that used to
+/// be below the list; settings.json files from then have more in here, which is ignored.
+/// Null-coalesced to Default on load for files that don't have it at all.
 /// </summary>
 /// <param name="CollapsedGroups">Folders that are closed in the tree. Null when all are open.</param>
-public sealed record PropertiesPanelRecord(
-    bool IsConnectionCardExpanded = true,
-    bool IsCredentialsCardExpanded = true,
-    IReadOnlyList<Guid>? CollapsedGroups = null)
+public sealed record PropertiesPanelRecord(IReadOnlyList<Guid>? CollapsedGroups = null)
 {
     public static PropertiesPanelRecord Default { get; } = new();
 }

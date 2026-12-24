@@ -43,7 +43,7 @@
                                         Height="2"
                                         VerticalAlignment="Bottom"
                                         CornerRadius="0,0,3,3"
-                                        Background="{DynamicResource SystemAccentColorPrimaryBrush}"
+                                        Background="{DynamicResource AccentTextFillColorPrimaryBrush}"
                                         Visibility="Collapsed"
                                         IsHitTestVisible="False" />
                             </Grid>

@@ -116,7 +116,7 @@ public sealed class CommandPaletteViewModelTests
         vm.SearchText = "new";
 
         vm.Items[0].IsCommand.Should().BeTrue();
-        vm.Items[0].Title.Should().Be("New Connection");
+        vm.Items[0].Title.Should().Be("New connection");
         vm.Items.Skip(1).Should().OnlyContain(r => !r.IsCommand);
     }
 
@@ -139,7 +139,7 @@ public sealed class CommandPaletteViewModelTests
 
         // No command matches "a" (new/settings/disconnect all/quick - none contain "a"
         // as a substring of alias or title... actually "a" IS a substring of "Add" alias
-        // and "disconnect all" alias and "New Connection" title) — so filter only
+        // and "disconnect all" alias and "New connection" title) — so filter only
         // connection rows and check they're in the same order Search returned.
         var connectionRows = vm.Items.Where(r => !r.IsCommand).ToArray();
         connectionRows.Should().HaveCount(3);
@@ -310,7 +310,7 @@ public sealed class CommandPaletteViewModelTests
 
         var row = new CommandPaletteRowViewModel(cmd, 100);
 
-        row.Title.Should().Be("New Connection");
+        row.Title.Should().Be("New connection");
         row.Icon.Should().Be(SymbolRegular.Add24);
         row.Shortcut.Should().Be("Ctrl+N");
         row.IsCommand.Should().BeTrue();

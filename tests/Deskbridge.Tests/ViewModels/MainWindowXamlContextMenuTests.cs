@@ -6,7 +6,7 @@ namespace Deskbridge.Tests.ViewModels;
 /// <summary>
 /// Plan 05-03 Task 1: asserts the tab DataTemplate in MainWindow.xaml declares
 /// a <c>ContextMenu</c> with exactly three <c>MenuItem</c>s in the UI-SPEC order
-/// <c>Close</c> / <c>Close Others</c> / <c>Close All</c> — no icons, no separators,
+/// <c>Close</c> / <c>Close others</c> / <c>Close all</c> — no icons, no separators,
 /// no Duplicate action (D-07).
 ///
 /// <para>Parses the raw XAML text from disk rather than instantiating the full
@@ -53,7 +53,7 @@ public sealed class MainWindowXamlContextMenuTests
             .ToArray();
 
         headers.Should().BeEquivalentTo(
-            new[] { "Close", "Close Others", "Close All" },
+            new[] { "Close", "Close others", "Close all" },
             options => options.WithStrictOrdering(),
             "UI-SPEC §Context Menu locks these three items in this exact order (D-07)");
     }

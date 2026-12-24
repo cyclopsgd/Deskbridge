@@ -265,7 +265,7 @@ public sealed class ToastSubscriptionServiceTests
             stack.Items.Count.Should().Be(1);
             var t = stack.Items[0];
             t.Title.Should().Be("Import complete");
-            t.Message.Should().Be("Imported 17 connection(s) from mRemoteNG.");
+            t.Message.Should().Be("Imported 17 connections from mRemoteNG.");
             t.Duration.Should().Be(TimeSpan.FromSeconds(3));
         });
     }

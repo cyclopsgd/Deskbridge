@@ -76,7 +76,7 @@ public partial class GroupEditorViewModel : ObservableObject
     // --- State ---
 
     public bool IsNewGroup { get; set; }
-    public string DialogTitle => IsNewGroup ? "New Group" : "Edit Group";
+    public string DialogTitle => IsNewGroup ? "New group" : "Edit group";
     public Guid GroupId { get; set; }
 
     // --- Password handling (not stored in ViewModel per T-03-09) ---
@@ -206,7 +206,7 @@ public partial class GroupEditorViewModel : ObservableObject
         var groups = _connectionStore.GetGroups();
         var items = new ObservableCollection<GroupDisplayItem>
         {
-            new(null, "(Root)", 0)
+            new(null, "(No group)", 0)
         };
 
         // Collect this group's descendants to exclude (prevent self-parenting and circular chains)

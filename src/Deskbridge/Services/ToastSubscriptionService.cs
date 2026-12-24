@@ -102,7 +102,7 @@ public sealed class ToastSubscriptionService
             duration: null);
 
     private void OnImported(ConnectionImportedEvent e) =>
-        Info("Import complete", $"Imported {e.Count} connection(s) from {e.Source}.", seconds: 3);
+        Info("Import complete", $"Imported {(e.Count == 1 ? "1 connection" : $"{e.Count} connections")} from {e.Source}.", seconds: 3);
 
     /// <summary>The open tab shows for itself that it connected or is reconnecting. A toast on top
     /// would only cover it, and the reconnect screen's buttons with it.</summary>

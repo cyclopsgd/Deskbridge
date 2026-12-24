@@ -103,7 +103,7 @@ public sealed class ConnectionTreeContextMenuParentContextTests
         var xaml = ReadConnectionTreeXaml();
         var block = SliceMenuByKey(xaml, "ConnectionContextMenu", "GroupContextMenu");
 
-        var item = SliceMenuItemByHeader(block, "New Connection");
+        var item = SliceMenuItemByHeader(block, "New connection");
         item.Should().NotBeNull("ConnectionContextMenu must contain a 'New Connection' MenuItem");
 
         CommandParameterGroupId.IsMatch(item!).Should().BeTrue(
@@ -119,7 +119,7 @@ public sealed class ConnectionTreeContextMenuParentContextTests
         var xaml = ReadConnectionTreeXaml();
         var block = SliceMenuByKey(xaml, "ConnectionContextMenu", "GroupContextMenu");
 
-        var item = SliceMenuItemByHeader(block, "New Group");
+        var item = SliceMenuItemByHeader(block, "New group");
         item.Should().NotBeNull("ConnectionContextMenu must contain a 'New Group' MenuItem");
 
         CommandParameterGroupId.IsMatch(item!).Should().BeTrue(
@@ -134,7 +134,7 @@ public sealed class ConnectionTreeContextMenuParentContextTests
         var xaml = ReadConnectionTreeXaml();
         var block = SliceMenuByKey(xaml, "GroupContextMenu", "MultiSelectContextMenu");
 
-        var item = SliceMenuItemByHeader(block, "New Group");
+        var item = SliceMenuItemByHeader(block, "New group");
         item.Should().NotBeNull("GroupContextMenu must contain a 'New Group' MenuItem");
 
         CommandParameterId.IsMatch(item!).Should().BeTrue(
@@ -151,7 +151,7 @@ public sealed class ConnectionTreeContextMenuParentContextTests
         var xaml = ReadConnectionTreeXaml();
         var block = SliceMenuByKey(xaml, "GroupContextMenu", "MultiSelectContextMenu");
 
-        var item = SliceMenuItemByHeader(block, "New Connection");
+        var item = SliceMenuItemByHeader(block, "New connection");
         item.Should().NotBeNull("GroupContextMenu must contain a 'New Connection' MenuItem");
 
         CommandParameterId.IsMatch(item!).Should().BeTrue(
@@ -170,13 +170,13 @@ public sealed class ConnectionTreeContextMenuParentContextTests
         // so SliceMenuByKey terminates at </UserControl.Resources>.
         var block = SliceMenuByKey(xaml, "EmptyAreaContextMenu", nextKey: null);
 
-        var newConnection = SliceMenuItemByHeader(block, "New Connection");
+        var newConnection = SliceMenuItemByHeader(block, "New connection");
         newConnection.Should().NotBeNull("EmptyAreaContextMenu must contain 'New Connection'");
         newConnection!.Should().NotContain("CommandParameter=",
             "Empty-area New Connection must create at root — no CommandParameter " +
             "binding so NewConnectionAsync(Guid? defaultGroupId = null) receives null.");
 
-        var newGroup = SliceMenuItemByHeader(block, "New Group");
+        var newGroup = SliceMenuItemByHeader(block, "New group");
         newGroup.Should().NotBeNull("EmptyAreaContextMenu must contain 'New Group'");
         newGroup!.Should().NotContain("CommandParameter=",
             "Empty-area New Group must create at root — no CommandParameter binding " +

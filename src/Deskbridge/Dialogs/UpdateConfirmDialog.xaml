@@ -3,9 +3,9 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:local="clr-namespace:Deskbridge.Dialogs"
-    Title="Update Ready"
+    Title="Update ready"
     DialogMaxWidth="420"
-    PrimaryButtonText="Restart Now"
+    PrimaryButtonText="Restart now"
     CloseButtonText="Later"
     DefaultButton="Close">
 

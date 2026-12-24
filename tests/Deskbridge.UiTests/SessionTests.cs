@@ -100,8 +100,7 @@ public sealed class SessionTests
         await ui.Click("Cancel", Ui.Find<ReconnectOverlay>(ui.Window).Single());
         await Ui.Until(() => ui.Main.Tabs.Count == 0, "the tab to close");
         await ui.Settle();
-        Ui.TextIn(ui.Window).Should().Contain("New Connection");
-        (ui.Main.StatusText, ui.Main.StatusSecondary).Should().Be(("Ready", ""));
+        Ui.TextIn(ui.Window).Should().Contain("Connect to a computer");
 
         await ui.Open("one");
         ui.Visible().Should().Equal("one");
@@ -130,7 +129,7 @@ public sealed class SessionTests
         tab.ContextMenu!.PlacementTarget = tab;
         tab.ContextMenu.IsOpen = true;
         await ui.Settle();
-        var item = tab.ContextMenu.Items.OfType<MenuItem>().Single(i => (string)i.Header == "Close Others");
+        var item = tab.ContextMenu.Items.OfType<MenuItem>().Single(i => (string)i.Header == "Close others");
         item.Command.Should().NotBeNull("a menu is outside the window, where a plain binding finds nothing");
         item.Command.Execute(item.CommandParameter);
         tab.ContextMenu.IsOpen = false;

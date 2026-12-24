@@ -212,18 +212,20 @@ public partial class ImportWizardViewModel : ObservableObject
     public bool IsStep3 => CurrentStep == 3;
     public bool IsStep4 => CurrentStep == 4;
 
-    /// <summary>
-    /// Phase 22 (UI-SPEC §"InfoBar copy"): three-branch summary text.
-    ///   Success: "Imported N connection(s). S skipped, R renamed."
-    ///   Partial failure: "Imported N connection(s). S skipped, R renamed, F failed."
-    ///   Total failure: "Import failed. F of T connections could not be saved. See log for details."
-    /// </summary>
-    public string ImportSummary =>
-        FailedCount == 0
-            ? $"Imported {ImportedCount} connection(s). {SkippedCount} skipped, {RenamedCount} renamed."
-            : ImportedCount == 0
-                ? $"Import failed. {FailedCount} of {TotalToImport} connections could not be saved. See log for details."
-                : $"Imported {ImportedCount} connection(s). {SkippedCount} skipped, {RenamedCount} renamed, {FailedCount} failed.";
+    /// <summary>How the import went. Names only what happened: no "0 failed".</summary>
+    public string ImportSummary
+    {
+        get
+        {
+            if (ImportedCount == 0 && FailedCount > 0)
+                return $"Import failed. {FailedCount} of {TotalToImport} connections could not be saved. See log for details.";
+
+            var summary = $"Imported {(ImportedCount == 1 ? "1 connection" : $"{ImportedCount} connections")}.";
+            (int Count, string What)[] rest = [(SkippedCount, "skipped"), (RenamedCount, "renamed"), (FailedCount, "failed")];
+            var happened = string.Join(", ", rest.Where(r => r.Count > 0).Select(r => $"{r.Count} {r.What}"));
+            return happened.Length == 0 ? summary : $"{summary} {happened}.";
+        }
+    }
 
     /// <summary>
     /// Phase 22 (UI-SPEC §"Severity Selection Rule"): deterministic InfoBar severity
@@ -238,10 +240,10 @@ public partial class ImportWizardViewModel : ObservableObject
 
     public string ImportTitleText =>
         Failures.Count == 0
-            ? "Import Complete"
+            ? "Import complete"
             : ImportedCount == 0
-                ? "Import Failed"
-                : "Import Completed with Errors";
+                ? "Import failed"
+                : "Import finished with errors";
 
     // ---------------------------------------------------------------- commands
 

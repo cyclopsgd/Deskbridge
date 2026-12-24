@@ -7,7 +7,6 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d"
     d:DataContext="{d:DesignInstance Type=vm:ReconnectOverlayViewModel}"
-    Background="{DynamicResource DeskbridgeScrimBrush}"
     HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
     <!--
         Plan 04-03 D-07 overlay. Shown in place of the session, whose own view has been removed,
@@ -16,7 +15,7 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
     <Border HorizontalAlignment="Center" VerticalAlignment="Center"
             Width="360" Margin="16" Padding="24" CornerRadius="8"
-            Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"
+            Background="{DynamicResource DeskbridgeCardBackgroundBrush}"
             BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
             BorderThickness="1">
         <StackPanel>

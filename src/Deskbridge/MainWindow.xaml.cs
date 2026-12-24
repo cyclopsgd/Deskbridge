@@ -116,7 +116,15 @@ public partial class MainWindow : FluentWindow, ILockScreen
         };
         Deactivated += (_, _) => UpdateOverlayPopupVisibility();
 
-        // Place the connection tree control into the Connections panel
+        AppTitleBar.WndProcInvoked += OnTitleBarMessage;
+        SizeChanged += (_, e) => LimitSidePanel(e.NewSize.Width);
+
+        // Ready to type an address as soon as the app is open. When it opens locked, the lock
+        // screen takes the keyboard and gives it back to the box afterwards.
+        Loaded += (_, _) => FocusHomeBox();
+        viewModel.HomeBoxRequested += (_, _) => FocusHomeBox();
+
+        // Place the connection tree control into the side panel
         ConnectionsContent.Content = connectionTreeControl;
         _connectionTreeControl = connectionTreeControl;
 
@@ -223,6 +231,37 @@ public partial class MainWindow : FluentWindow, ILockScreen
         ViewportGrid.SizeChanged += OnViewportSizeChanged;
     }
 
+    // ----------------------------------------------------------- tabs, pages and the side panel
+
+    private const int WM_NCHITTEST = 0x0084;
+    private const nint HTCLIENT = 1;
+
+    /// <summary>
+    /// The tabs lie over the title bar. Windows asks for every point there whether it is title bar,
+    /// which moves the window, or something to click on. WPF-UI answers "title bar" for all of it
+    /// except its own buttons, so say otherwise where there is a tab or a button of ours.
+    /// </summary>
+    private void OnTitleBarMessage(object? sender, HwndProcEventArgs e)
+    {
+        if (e.Message != WM_NCHITTEST || !TabStrip.IsVisible) return;
+        var screen = new Point((short)(e.LParam & 0xFFFF), (short)((e.LParam >> 16) & 0xFFFF));
+        if (TabStrip.InputHitTest(TabStrip.PointFromScreen(screen)) is null) return;
+        e.ReturnValue = HTCLIENT;
+        e.Handled = true;
+    }
+
+    /// <summary>What a page or a session keeps of the window, however wide the list was made.</summary>
+    private const double MinPageWidth = 360;
+
+    private void LimitSidePanel(double windowWidth) =>
+        SidePanel.MaxWidth = Math.Max(MainWindowViewModel.MinSidebarWidth, windowWidth - MinPageWidth);
+
+    /// <summary>After the layout, because a page that was just shown can't take the keyboard yet.</summary>
+    private void FocusHomeBox() => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+    {
+        if (ViewModel.IsHomeShown && !_lockState.IsLocked && !_dialogs.IsBusy) HomePage.FocusBox();
+    });
+
     // ----------------------------------------------------------- lock screen
 
     bool ILockScreen.IsShowing => LockLayer.Visibility == Visibility.Visible;
@@ -243,6 +282,10 @@ public partial class MainWindow : FluentWindow, ILockScreen
         // with everything typed in it after unlocking.
         _focusBeforeLock = Keyboard.FocusedElement;
         ShellRoot.IsEnabled = false;
+        // The tabs have the names of servers on them, and the lock screen starts below the title
+        // bar. Hidden and not Collapsed, so that nothing underneath changes size.
+        TabStrip.Visibility = Visibility.Hidden;
+        RootContentDialog.Visibility = Visibility.Hidden;
         LockLayer.FocusInput();
     }
 
@@ -252,8 +295,11 @@ public partial class MainWindow : FluentWindow, ILockScreen
         LockLayer.Visibility = Visibility.Collapsed;
         LockLayer.Detach();
         ShellRoot.IsEnabled = true;
+        TabStrip.Visibility = Visibility.Visible;
+        RootContentDialog.Visibility = Visibility.Visible;
         _airspace.SetLocked(false);
-        if (_focusBeforeLock is UIElement { IsVisible: true } previous) previous.Focus();
+        if (_focusBeforeLock is UIElement { IsVisible: true } previous && previous != this) previous.Focus();
+        else FocusHomeBox();  // locked since the start: ready to type in, like without a password
         _focusBeforeLock = null;
     }
 
@@ -387,15 +433,13 @@ public partial class MainWindow : FluentWindow, ILockScreen
             return;
         }
 
-        FinishTyping();
-
         // NOTF-04: first invocation — save window state synchronously BEFORE kicking off
         // the async shutdown path. Protects against a crash during CloseAllAsync leaving
         // settings.json unchanged from the previous session. Redundant write on the second
         // invocation above is cheap (atomic tmp-rename); same-shape updates no-op visibly.
         TrySaveWindowState();
 
-        ViewModel.StatusText = "Closing sessions…";
+        ViewModel.IsClosing = true;
         _shutdownInProgress = true;
         e.Cancel = true;  // cancel THIS close; we'll re-invoke Close() when disconnects finish
 
@@ -487,6 +531,7 @@ public partial class MainWindow : FluentWindow, ILockScreen
         Application.Current.Resources["DeskbridgeCardTitleFontSize"] = 16.0 + offset;
         Application.Current.Resources["DeskbridgeSubtitleFontSize"] = 20.0 + offset;
         Application.Current.Resources["DeskbridgeHintFontSize"] = 12.0 + offset;
+        Application.Current.Resources["DeskbridgePageTitleFontSize"] = 26.0 + offset;
     }
 
     /// <summary>
@@ -636,7 +681,7 @@ public partial class MainWindow : FluentWindow, ILockScreen
         _airspace.SnapshotAndHideAll();
 
     private void PanelResizer_DragDelta(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e) =>
-        ViewModel.SidebarWidth += e.HorizontalChange;
+        ViewModel.SidebarWidth = Math.Min(SidePanel.ActualWidth + e.HorizontalChange, SidePanel.MaxWidth);
 
     private void PanelResizer_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) =>
         _airspace.RestoreAll();
@@ -741,8 +786,8 @@ public partial class MainWindow : FluentWindow, ILockScreen
         }
     }
 
-    /// <summary>Phase 6.1: "Change password" or "Change PIN" in Settings.</summary>
-    private async void ChangePasswordButton_Click(object sender, RoutedEventArgs e)
+    /// <summary>Phase 6.1: "Change password" or "Change PIN" on the settings page.</summary>
+    private async void SettingsPage_ChangePasswordRequested(object? sender, EventArgs e)
     {
         if (_changePasswordFactory is null) return;
         try
@@ -756,18 +801,9 @@ public partial class MainWindow : FluentWindow, ILockScreen
         }
     }
 
-    // ----------------------------------------------------------- Phase 7 Plan 07-04 import/export
-
-    /// <summary>Set by App.OnStartup. The command palette uses the same instance.</summary>
-    internal DataTransferActions? DataTransfer { get; set; }
-
-    private void ImportConnectionsButton_Click(object sender, RoutedEventArgs e) => _ = DataTransfer?.ImportAsync();
-    private void ExportJsonButton_Click(object sender, RoutedEventArgs e) => _ = DataTransfer?.ExportJsonAsync();
-    private void ExportCsvButton_Click(object sender, RoutedEventArgs e) => _ = DataTransfer?.ExportCsvAsync();
-
     /// <summary>
     /// Phase 7 Plan 07-01 (UPD-02 / T-07-04): shows the update confirmation dialog
-    /// after download completes. If the user clicks "Restart Now", applies the update
+    /// after download completes. If the user clicks "Restart now", applies the update
     /// and restarts. If "Later", the update applies on next manual restart.
     /// </summary>
     private async Task ShowUpdateConfirmDialogAsync()
@@ -824,8 +860,16 @@ public partial class MainWindow : FluentWindow, ILockScreen
         if (e.PropertyName == nameof(ViewModels.MainWindowViewModel.ActiveTab))
         {
             // After the layout, because a new tab has no place in the bar yet.
-            _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
                 (TabItems.ItemContainerGenerator.ContainerFromItem(ViewModel.ActiveTab) as FrameworkElement)?.BringIntoView());
+            return;
+        }
+
+        if (e.PropertyName == nameof(ViewModels.MainWindowViewModel.Page))
+        {
+            if (ViewModel.IsSettingsShown) _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => SettingsTab.BringIntoView());
+            // The last session was closed. Leave the keyboard alone when the person is in the list.
+            else if (!SidePanel.IsKeyboardFocusWithin) FocusHomeBox();
             return;
         }
 
@@ -836,26 +880,7 @@ public partial class MainWindow : FluentWindow, ILockScreen
     }
 
     /// <summary>
-    /// Fields outside dialogs save when the person leaves them. Closing the window is leaving too,
-    /// but WPF does not tell the field. A new password is left out: it can't be checked by looking,
-    /// and half of one would replace the one that works.
-    /// </summary>
-    private void FinishTyping()
-    {
-        try
-        {
-            _connectionTreeControl.CommitQuickEdit(password: false);
-            if (System.Windows.Input.Keyboard.FocusedElement is DependencyObject focused)
-                System.Windows.Input.FocusManager.SetFocusedElement(System.Windows.Input.FocusManager.GetFocusScope(focused), null);
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Warning(ex, "Saving what was being typed failed");
-        }
-    }
-
-    /// <summary>
-    /// The "Require password or PIN" switch. Turning it off asks for the current password first,
+    /// The "Password or PIN" switch. Turning it off asks for the current password first,
     /// and nothing is saved until it was right. Turning it on without a password opens the lock
     /// screen, which asks for one.
     /// </summary>

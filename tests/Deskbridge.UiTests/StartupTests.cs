@@ -9,7 +9,7 @@ public sealed class StartupTests
     [Fact]
     public Task AnEmptyApp_SaysHowToBegin() => Ui.Run(ui =>
     {
-        Ui.TextIn(ui.Window).Should().Contain("New Connection").And.Contain("Ready");
+        Ui.TextIn(ui.Window).Should().Contain("Your list is empty").And.Contain("New connection");
         ui.Dialog.Should().BeNull();
         ui.IsLocked.Should().BeFalse();
         return Task.CompletedTask;
@@ -41,7 +41,7 @@ public sealed class StartupTests
                 Appearance = new AppearanceRecord(TextScale.Large),
                 BulkOperations = new BulkOperationsRecord(ConfirmBeforeBulkOperations: false, GdiWarningThreshold: 20),
                 Uninstall = new UninstallRecord(CleanUpOnUninstall: true),
-                PropertiesPanel = new PropertiesPanelRecord(IsConnectionCardExpanded: false),
+                PropertiesPanel = new PropertiesPanelRecord(CollapsedGroups: [Guid.NewGuid()]),
                 Update = new UpdateSettingsRecord(UseBetaChannel: true),
             },
             async ui =>
@@ -51,7 +51,7 @@ public sealed class StartupTests
                     .Should().Be((25, true, false, true));
                 (main.TextScale, main.ConfirmBeforeBulkOperations, main.GdiWarningThreshold, main.CleanUpOnUninstall)
                     .Should().Be((TextScale.Large, false, 20, true));
-                (main.SidebarWidth, ui.Tree.IsConnectionCardExpanded, ui.Tree.IsCredentialsCardExpanded).Should().Be((345, false, true));
+                main.SidebarWidth.Should().Be(345);
 
                 await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
                 await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");

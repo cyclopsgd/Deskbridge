@@ -5,19 +5,30 @@
     <!-- Phase 14 Plan 14-02 (UX-02): scalable font size keys. All typography styles
          reference these via DynamicResource so ApplyTextScale() in MainWindow.xaml.cs
          can overwrite them at runtime to resize text globally.
-         Base sizes: Section=11, Caption=12, Body=14, CardTitle=16, Subtitle=20, Hint=12 -->
+         Base sizes: Section=11, Caption=12, Body=14, CardTitle=16, Subtitle=20, Hint=12,
+         PageTitle=26 -->
     <sys:Double x:Key="DeskbridgeSectionFontSize">11</sys:Double>
     <sys:Double x:Key="DeskbridgeCaptionFontSize">12</sys:Double>
     <sys:Double x:Key="DeskbridgeBodyFontSize">14</sys:Double>
     <sys:Double x:Key="DeskbridgeCardTitleFontSize">16</sys:Double>
     <sys:Double x:Key="DeskbridgeSubtitleFontSize">20</sys:Double>
     <sys:Double x:Key="DeskbridgeHintFontSize">12</sys:Double>
+    <sys:Double x:Key="DeskbridgePageTitleFontSize">26</sys:Double>
 
-    <!-- 11px UPPERCASE section labels: CONNECTIONS, SECURITY, DATA, PROPERTIES -->
-    <Style x:Key="SectionLabelStyle" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="{DynamicResource DeskbridgeSectionFontSize}" />
+    <!-- Title of a page: Home, Settings -->
+    <Style x:Key="PageTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{DynamicResource DeskbridgePageTitleFontSize}" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Heading above a group of cards on a page: Recent, Security -->
+    <Style x:Key="PageHeadingStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{DynamicResource DeskbridgeBodyFontSize}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        <Setter Property="Margin" Value="0,28,0,10" />
     </Style>
 
     <!-- 12px caption: property labels, status bar, shortcuts -->
@@ -84,17 +95,6 @@
         <Setter Property="FontSize" Value="{DynamicResource DeskbridgeHintFontSize}" />
         <Setter Property="Foreground" Value="{DynamicResource DeskbridgeErrorBrush}" />
         <Setter Property="TextWrapping" Value="Wrap" />
-    </Style>
-
-    <!-- Phase 9 (PROP-03): Read-only field values (inherited credentials, computed counts).
-         Uses Tertiary foreground to distinguish from FieldLabelCompactStyle (Secondary).
-         No border, no input chrome — communicates non-editable status visually.
-         D-06: applies to inherited credential fields AND computed display-only values. -->
-    <Style x:Key="ReadOnlyFieldStyle" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="{DynamicResource DeskbridgeBodyFontSize}" />
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorTertiaryBrush}" />
-        <Setter Property="VerticalAlignment" Value="Center" />
-        <Setter Property="Padding" Value="0" />
     </Style>
 
 </ResourceDictionary>

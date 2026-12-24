@@ -84,8 +84,8 @@ public sealed class ConnectionQueryServiceStoreTests
     {
         var connections = new List<ConnectionModel>
         {
-            new() { Id = Guid.NewGuid(), Name = "Old", Hostname = "old.local", UpdatedAt = DateTime.UtcNow.AddDays(-10) },
-            new() { Id = Guid.NewGuid(), Name = "Recent", Hostname = "recent.local", UpdatedAt = DateTime.UtcNow }
+            new() { Id = Guid.NewGuid(), Name = "Old", Hostname = "old.local", LastUsedAt = DateTime.UtcNow.AddDays(-10) },
+            new() { Id = Guid.NewGuid(), Name = "Recent", Hostname = "recent.local", LastUsedAt = DateTime.UtcNow }
         };
 
         var store = Substitute.For<IConnectionStore>();

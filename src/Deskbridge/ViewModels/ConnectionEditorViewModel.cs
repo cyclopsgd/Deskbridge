@@ -157,7 +157,7 @@ public partial class ConnectionEditorViewModel : ObservableObject
     // --- State ---
 
     public bool IsNewConnection { get; set; }
-    public string DialogTitle => IsNewConnection ? "New Connection" : "Edit Connection";
+    public string DialogTitle => IsNewConnection ? "New connection" : "Edit connection";
     public Guid ConnectionId { get; set; }
 
     /// <summary>Why the last Save was refused. Shown under all tabs.</summary>
@@ -346,7 +346,7 @@ public partial class ConnectionEditorViewModel : ObservableObject
         var groups = _connectionStore.GetGroups();
         var items = new ObservableCollection<GroupDisplayItem>
         {
-            new(null, "(Root)", 0)
+            new(null, "(No group)", 0)
         };
 
         // Build a parent->children lookup (use string key to avoid nullable Guid constraint)

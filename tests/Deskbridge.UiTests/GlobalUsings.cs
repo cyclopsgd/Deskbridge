@@ -24,3 +24,5 @@ global using MenuItem = System.Windows.Controls.MenuItem;
 global using TextBox = System.Windows.Controls.TextBox;
 global using TreeViewItem = System.Windows.Controls.TreeViewItem;
 global using Size = System.Windows.Size;
+global using Point = System.Windows.Point;
+global using ToolTip = System.Windows.Controls.ToolTip;

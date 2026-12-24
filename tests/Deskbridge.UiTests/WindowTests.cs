@@ -1,5 +1,4 @@
 using Deskbridge.Core.Settings;
-using Deskbridge.Models;
 
 namespace Deskbridge.UiTests;
 
@@ -18,11 +17,14 @@ public sealed class WindowTests
         var (style, state) = (ui.Window.WindowStyle, ui.Window.WindowState);
         await ui.Press(Key.F11);
         (ui.Window.WindowStyle, ui.Window.WindowState).Should().Be((WindowStyle.None, WindowState.Maximized));
-        Ui.TextIn(ui.Window).Should().NotContain("CONNECTIONS");
+        SearchBox().IsVisible.Should().BeFalse("the list makes room");
+        Ui.TextIn(ui.Window).Should().Contain("Exit full screen");
 
         await ui.Press(Key.Escape);
         (ui.Window.WindowStyle, ui.Window.WindowState).Should().Be((style, state));
-        Ui.TextIn(ui.Window).Should().Contain("CONNECTIONS");
+        SearchBox().IsVisible.Should().BeTrue();
+
+        TextBox SearchBox() => Ui.Find<TextBox>(ui.Window).Single(b => b.Name == "SearchBox");
     });
 
     [Theory]
@@ -82,52 +84,6 @@ public sealed class WindowTests
     }
 
     [Fact]
-    public Task ClosingTheWindow_SavesTheFieldBeingTypedIn() => Ui.Run(
-        o => o.Connections.Add(new ConnectionModel { Name = "one", Hostname = "one.example" }),
-        async ui =>
-        {
-            await ui.MouseClick(ui.Row("one"));
-            await ui.Type(ui.Field<TextBox>("HostnameTextBox"), "new.example");
-            await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
-            await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
-
-            ui.OnDisk().GetAll().Single().Hostname.Should().Be("new.example");
-        });
-
-    [Fact]
-    public Task ClosingTheWindow_DoesNotSaveAHalfTypedPassword() => Ui.Run(
-        o => o.Connections.Add(new ConnectionModel { Name = "one", Hostname = "one.example", CredentialMode = CredentialMode.Own }),
-        async ui =>
-        {
-            var one = ui.Connection("one");
-            ui.Credentials.StoreForConnection(one, "bob", null, "secret");
-            await ui.MouseClick(ui.Row("one"));
-            ui.Tree.StartQuickPasswordChange();
-            await ui.Settle();
-            var box = ui.Field<Wpf.Ui.Controls.PasswordBox>("QuickPasswordBox");
-            Keyboard.Focus(box);
-            box.Password = "ne";
-
-            await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
-            await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
-
-            ui.Credentials.GetForConnection(one)!.Password.Should().Be("secret");
-        });
-
-    [Fact]
-    public Task ClosingTheWindow_SavesTheSettingBeingTypedIn() => Ui.Run(WithPassword, async ui =>
-    {
-        await ui.Unlock("right");
-        ui.Main.ActivePanelMode = PanelMode.Settings;
-        await ui.Settle();
-        await ui.Type(ui.Named<TextBox>("Idle minutes before locking"), "25");
-        await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
-        await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
-
-        ui.SettingsOnDisk().Security.AutoLockTimeoutMinutes.Should().Be(25);
-    });
-
-    [Fact]
     public Task AnExportChosenBeforeTheLock_IsNotWritten() => Ui.Run(WithPassword, async ui =>
     {
         var file = Path.Combine(ui.Folder, "export.csv");
@@ -168,16 +124,16 @@ public sealed class WindowTests
             ui.Bus.Publish(new UpdateAvailableEvent("9.9.9"));
             await ui.Settle();
 
-            await ui.Click("v9.9.9");
+            await ui.Click("Update");
             await ui.WaitForDialog<UpdateConfirmDialog>();
             await ui.Click("Later");
             await ui.WaitForNoDialog();
             updates.DidNotReceive().ApplyUpdatesAndRestart();
             session.IsConnected.Should().BeTrue();
 
-            await ui.Click("v9.9.9");
+            await ui.Click("Update");
             await ui.WaitForDialog<UpdateConfirmDialog>();
-            await ui.Click("Restart Now");
+            await ui.Click("Restart now");
             await Ui.Until(() => updates.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(IUpdateService.ApplyUpdatesAndRestart)), "the restart");
             ended.Should().BeTrue("restarting ends the process at once");
         });
@@ -190,7 +146,7 @@ public sealed class WindowTests
         ui.Bus.Publish(new UpdateAvailableEvent("9.9.9"));
         await ui.Settle();
 
-        await ui.Click("v9.9.9");
+        await ui.Click("Update");
 
         ui.Dialog.Should().BeNull();
         ui.Main.ToastStack.Items.Should().ContainSingle(t => t.Title == "Update not downloaded");
@@ -210,7 +166,7 @@ public sealed class WindowTests
             await ui.WaitForDialog<CrashDialog>();
             ui.Visible().Should().BeEmpty();
 
-            await ui.Click("Keep Working");
+            await ui.Click("Keep working");
             await ui.WaitForNoDialog();
             ui.Visible().Should().Equal("one");
         });
@@ -219,8 +175,7 @@ public sealed class WindowTests
     public Task ChangingThePassword_NeedsTheOldOne() => Ui.Run(WithPassword, async ui =>
     {
         await ui.Unlock("right");
-        ui.Main.ActivePanelMode = PanelMode.Settings;
-        await ui.Settle();
+        await ui.Click("Settings");
 
         await ui.Click("Change password");
         var dialog = await ui.WaitForDialog<ChangePasswordDialog>();
@@ -344,12 +299,12 @@ public sealed class WindowTests
         fields.Should().HaveCount(2);
 
         (fields[0].Password, fields[1].Password) = ("long enough", "something else");
-        await ui.Click("Set Password", screen);
+        await ui.Click("Set password", screen);
         ui.Password.Value.Should().BeNull();
         ui.IsLocked.Should().BeTrue();
 
         (fields[0].Password, fields[1].Password) = ("long enough", "long enough");
-        await ui.Click("Set Password", screen);
+        await ui.Click("Set password", screen);
         ui.Password.Value.Should().Be("long enough");
         ui.IsLocked.Should().BeFalse();
 

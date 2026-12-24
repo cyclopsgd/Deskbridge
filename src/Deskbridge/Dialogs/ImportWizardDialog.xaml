@@ -5,7 +5,7 @@
     xmlns:local="clr-namespace:Deskbridge.Dialogs"
     xmlns:vm="clr-namespace:Deskbridge.ViewModels"
     xmlns:models="clr-namespace:Deskbridge.Core.Models;assembly=Deskbridge.Core"
-    Title="Import Connections"
+    Title="Import connections"
     DialogMaxWidth="560"
     PrimaryButtonText="{Binding PrimaryButtonText}"
     SecondaryButtonText="Back"
@@ -136,7 +136,7 @@
                         Message="{Binding ImportSummary}" />
 
             <!-- Failure-list section heading — visible iff FailedCount > 0 -->
-            <TextBlock Text="Failed Connections"
+            <TextBlock Text="Failed connections"
                        Style="{StaticResource CardTitleStyle}"
                        Margin="0,16,0,8"
                        Visibility="{Binding FailedCount, Converter={StaticResource IntToVisibility}}" />

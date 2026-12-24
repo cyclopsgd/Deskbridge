@@ -144,7 +144,6 @@ public partial class App : Application
 
         var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
         MainWindow = mainWindow;
-        mainWindow.DataTransfer = _serviceProvider.GetRequiredService<DataTransferActions>();
         mainWindow.Show();
         Program.Instance?.OnShowRequested(() => Dispatcher.InvokeAsync(mainWindow.BringToFront));
 
@@ -313,12 +312,15 @@ public partial class App : Application
                 newConnection: () => tree.NewConnectionCommand.ExecuteAsync(null),
                 openSettings: () =>
                 {
-                    main.IsFullscreen = false;
-                    main.ActivePanelMode = PanelMode.Settings;
+                    main.ShowSettingsCommand.Execute(null);
                     return Task.CompletedTask;
                 },
                 disconnectAll: () => main.DisconnectAllCommand.ExecuteAsync(null),
-                quickConnect: () => main.QuickConnectCommand.ExecuteAsync(null),
+                quickConnect: () =>
+                {
+                    main.QuickConnectCommand.Execute(null);
+                    return Task.CompletedTask;
+                },
                 importConnections: transfer.ImportAsync,
                 exportJson: transfer.ExportJsonAsync,
                 exportCsv: transfer.ExportCsvAsync);
@@ -433,7 +435,8 @@ public partial class App : Application
             sp.GetRequiredService<ViewModels.ToastStackViewModel>(),
             windowState: sp.GetRequiredService<IWindowStateService>(),
             masterPassword: sp.GetRequiredService<IMasterPasswordService>(),
-            updateService: sp.GetRequiredService<IUpdateService>()));
+            updateService: sp.GetRequiredService<IUpdateService>(),
+            dataTransfer: sp.GetRequiredService<DataTransferActions>()));
         // Phase 6.1: change password/PIN dialog
         services.AddTransient<ViewModels.ChangePasswordViewModel>();
         services.AddTransient<Dialogs.ChangePasswordDialog>();

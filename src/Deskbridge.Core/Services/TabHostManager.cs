@@ -128,6 +128,21 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
         _bus.Publish(new TabSwitchedEvent(previous, connectionId));
     }
 
+    public void ShowNone()
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.Invoke(ShowNone);
+            return;
+        }
+        if (_activeId is null) return;
+
+        var previous = _activeId;
+        _activeId = null;
+        _bus.Publish(new TabSwitchedEvent(previous, Guid.Empty));
+    }
+
     public Task CloseTabAsync(Guid connectionId)
     {
         if (_disposed) return Task.CompletedTask;

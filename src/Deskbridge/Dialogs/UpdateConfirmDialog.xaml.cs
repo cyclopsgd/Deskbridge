@@ -8,7 +8,7 @@ namespace Deskbridge.Dialogs;
 /// being disconnected on restart. No ViewModel needed -- this is a simple
 /// confirmation with static content.
 ///
-/// <para><b>"Restart Now"</b> returns <see cref="ContentDialogResult.Primary"/>;
+/// <para><b>"Restart now"</b> returns <see cref="ContentDialogResult.Primary"/>;
 /// <b>"Later"</b> returns <see cref="ContentDialogResult.None"/>. The caller
 /// (MainWindow.xaml.cs) handles the restart flow when Primary is selected.</para>
 /// </summary>

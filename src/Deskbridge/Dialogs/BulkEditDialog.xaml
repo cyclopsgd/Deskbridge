@@ -20,7 +20,7 @@
 
         <!-- Section header (audit U7: CardTitleStyle is the in-dialog convention;
              UPPERCASE SectionLabelStyle is reserved for panel section labels) -->
-        <TextBlock Text="Fields to Edit" Style="{StaticResource CardTitleStyle}"
+        <TextBlock Text="What to change" Style="{StaticResource CardTitleStyle}"
             Margin="0,0,0,8" />
 
         <!-- Per-field grid: Auto (checkbox) / 72 (label) / * (input).

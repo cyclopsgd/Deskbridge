@@ -21,7 +21,13 @@ public sealed class AppTests
         await Task.Run(() => ui.Bus.Publish(new UpdateAvailableEvent("9.9.9")));
         await ui.Settle();
 
-        Ui.TextIn(ui.Window).Should().Contain("9.9.9");
+        var button = ui.Named<Button>("Update");
+        var tip = button.ToolTip.Should().BeOfType<ToolTip>().Subject;
+        tip.PlacementTarget = button;  // what the mouse does
+        tip.IsOpen = true;
+        await ui.Settle();
+        Ui.TextIn(tip).Should().Contain("Version 9.9.9 is ready to download");
+        tip.IsOpen = false;
     });
 
     [Fact]

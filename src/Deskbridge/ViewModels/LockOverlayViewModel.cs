@@ -144,7 +144,7 @@ public partial class LockOverlayViewModel : ObservableObject
             : "Locked. Enter your master password to continue.");
 
     public string ButtonCopy => IsFirstRun
-        ? (IsPinMode ? "Set PIN" : "Set Password")
+        ? (IsPinMode ? "Set PIN" : "Set password")
         : "Unlock";
 
     public string PasswordPlaceholder => IsFirstRun

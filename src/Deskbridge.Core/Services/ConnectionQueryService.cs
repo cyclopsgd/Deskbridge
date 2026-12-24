@@ -70,7 +70,8 @@ public sealed class ConnectionQueryService : IConnectionQuery
     }
 
     public IReadOnlyList<ConnectionModel> GetRecent(int count = 10)
-        => CurrentConnections.OrderByDescending(c => c.UpdatedAt).Take(count).ToList();
+        => CurrentConnections.Where(c => c.LastUsedAt is not null)
+            .OrderByDescending(c => c.LastUsedAt).Take(count).ToList();
 
     private static int CalculateScore(ConnectionModel c, string query)
     {
