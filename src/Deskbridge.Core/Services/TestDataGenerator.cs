@@ -191,7 +191,7 @@ public static class TestDataGenerator
                     UpdatedAt = updatedAt,
                     LastUsedAt = null,
                     EnableCredSspSupport = true,
-                    AuthenticationLevel = 0
+                    AuthenticationLevel = 2
                 });
             }
         }

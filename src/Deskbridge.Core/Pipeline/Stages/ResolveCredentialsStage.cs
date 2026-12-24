@@ -11,7 +11,7 @@ namespace Deskbridge.Core.Pipeline.Stages;
 /// <c>ICredentialService.GetForConnection</c>; Inherit walks the group chain via
 /// <c>ICredentialService.ResolveInherited</c>; Prompt awaits
 /// <see cref="ICredentialPromptService.PromptAsync"/> for user-entered one-time
-/// credentials. On resolution, username + domain flow into
+/// credentials. Own and Inherit ask in the same way when there is nothing saved. On resolution, username + domain flow into
 /// <see cref="ConnectionContext.Connection"/> and password into
 /// <see cref="ConnectionContext.ResolvedPassword"/> — never logged.
 /// </summary>
@@ -33,17 +33,12 @@ public sealed class ResolveCredentialsStage(
             case CredentialMode.Own:
             {
                 var cred = creds.GetForConnection(c);
-                if (cred is null && ctx.IsReconnect)
-                {
-                    // The tab is still open and shows why it could not reconnect.
-                    log.LogInformation("No own credential for {Hostname} on reconnect", c.Hostname);
-                    return new PipelineResult(false, "No saved password for this connection") { NeedsUser = true };
-                }
                 if (cred is null)
                 {
-                    log.LogInformation("No own credential for {Hostname} — prompting", c.Hostname);
-                    bus.Publish(new CredentialRequestedEvent(c));
-                    return new PipelineResult(false, "Credentials not found (own)");
+                    // Nothing saved yet, as after an import. Ask, rather than send the person to
+                    // the editor.
+                    log.LogInformation("No own credential for {Hostname} -- prompting", c.Hostname);
+                    return await PromptForCredentialsAsync(ctx);
                 }
                 ApplyOwnCredential(ctx, cred);
                 log.LogInformation("Credentials resolved for {Hostname}", c.Hostname);
@@ -103,15 +98,16 @@ public sealed class ResolveCredentialsStage(
         }
 
         log.LogInformation("Prompting user for credentials for {Hostname}", ctx.Connection.Hostname);
-        var cred = await promptService.PromptAsync(ctx.Connection);
+        var entered = await promptService.PromptAsync(ctx.Connection);
 
-        if (cred is null)
+        if (entered is null)
         {
             log.LogInformation("User cancelled credential prompt for {Hostname}", ctx.Connection.Hostname);
             return new PipelineResult(false, "User cancelled credential prompt") { NeedsUser = true };
         }
 
-        ApplyCredential(ctx, cred);
+        ApplyCredential(ctx, entered.Login);
+        ctx.RememberLogin = entered.Remember && ctx.Connection.CredentialMode != CredentialMode.Prompt;
         log.LogInformation("Credentials provided via prompt for {Hostname}", ctx.Connection.Hostname);
         return new PipelineResult(true);
     }

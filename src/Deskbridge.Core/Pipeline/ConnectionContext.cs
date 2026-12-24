@@ -29,4 +29,7 @@ public class ConnectionContext
 
     /// <summary>False for background retries, which must not interrupt the person with a prompt.</summary>
     public bool AllowPrompt { get; init; } = true;
+
+    /// <summary>The login was typed into the prompt and is to be saved once it has worked.</summary>
+    public bool RememberLogin { get; set; }
 }
