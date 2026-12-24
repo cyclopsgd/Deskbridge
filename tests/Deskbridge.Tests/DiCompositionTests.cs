@@ -74,6 +74,7 @@ public sealed class DiCompositionTests
         var services = new ServiceCollection();
         services.AddSingleton<IEventBus, EventBus>();
         services.AddSingleton<IWindowStateService, WindowStateService>();
+        services.AddSingleton(Substitute.For<ITabHostManager>());
         services.AddSingleton<ToastStackViewModel>();
         services.AddSingleton<ToastSubscriptionService>();
         using var provider = services.BuildServiceProvider();

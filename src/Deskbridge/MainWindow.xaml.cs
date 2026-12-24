@@ -74,7 +74,6 @@ public partial class MainWindow : FluentWindow, ILockScreen
 
     public MainWindow(
         ViewModels.MainWindowViewModel viewModel,
-        ISnackbarService snackbarService,
         IContentDialogService contentDialogService,
         Views.ConnectionTreeControl connectionTreeControl,
         IConnectionCoordinator coordinator,
@@ -91,11 +90,6 @@ public partial class MainWindow : FluentWindow, ILockScreen
         DataContext = viewModel;
         InitializeComponent();
 
-        // Audit A1: SnackbarPresenter now lives inside OverlayPopup (top-level HWND
-        // above the RDP viewport's airspace — see MainWindow.xaml comment). The
-        // x:Name field is still connected by InitializeComponent (XAML namescope
-        // registration covers Popup children), so this registration is unchanged.
-        snackbarService.SetSnackbarPresenter(SnackbarPresenter);
         contentDialogService.SetDialogHost(RootContentDialog);
 
         // Audit A1: overlay popup lifecycle + window tracking. A Popup's HWND does
@@ -822,6 +816,14 @@ public partial class MainWindow : FluentWindow, ILockScreen
                 WindowStyle = _savedWindowStyle;
                 WindowState = _savedWindowState;
             }
+            return;
+        }
+
+        if (e.PropertyName == nameof(ViewModels.MainWindowViewModel.ActiveTab))
+        {
+            // After the layout, because a new tab has no place in the bar yet.
+            _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+                (TabItems.ItemContainerGenerator.ContainerFromItem(ViewModel.ActiveTab) as FrameworkElement)?.BringIntoView());
             return;
         }
 

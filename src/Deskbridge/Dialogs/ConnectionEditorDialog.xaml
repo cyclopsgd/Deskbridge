@@ -9,7 +9,6 @@
     PrimaryButtonText="Save"
     CloseButtonText="Cancel"
     PrimaryButtonAppearance="Primary"
-    IsPrimaryButtonEnabled="{Binding CanSave}"
     DefaultButton="Primary">
 
     <!-- BasedOn style for WPF-UI theming -->
@@ -22,7 +21,7 @@
     <DockPanel Width="480">
         <TextBlock DockPanel.Dock="Bottom" Text="{Binding Error}"
             Style="{StaticResource ErrorTextStyle}"
-            Margin="16,0,16,12"
+            Margin="0,0,0,8"
             Visibility="{Binding Error, Converter={StaticResource NullToCollapsed}}" />
     <TabControl SelectedIndex="0">
 

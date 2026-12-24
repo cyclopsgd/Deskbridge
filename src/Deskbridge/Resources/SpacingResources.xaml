@@ -20,7 +20,8 @@
     <Thickness x:Key="CardPadding">12</Thickness>
     <Thickness x:Key="CardPaddingLarge">16</Thickness>
     <Thickness x:Key="PanelContentMargin">12,8,12,12</Thickness>
-    <Thickness x:Key="DialogContentMargin">16,12</Thickness>
+    <!-- No side margin: ContentDialog already insets its content, title and buttons alike -->
+    <Thickness x:Key="DialogContentMargin">0,4,0,8</Thickness>
     <Thickness x:Key="StatusBarContentMargin">8,0</Thickness>
 
     <!-- Numeric values for non-Thickness usage (Height, Width, FontSize).

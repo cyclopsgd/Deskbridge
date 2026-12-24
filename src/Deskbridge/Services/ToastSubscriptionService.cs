@@ -17,14 +17,17 @@ namespace Deskbridge.Services;
 public sealed class ToastSubscriptionService
 {
     private readonly ToastStackViewModel _stack;
+    private readonly ITabHostManager _tabs;
     private readonly UiThread _ui = new();
     private readonly Dictionary<Guid, ToastItemViewModel> _reconnecting = new();
 
-    public ToastSubscriptionService(IEventBus bus, ToastStackViewModel stack)
+    public ToastSubscriptionService(IEventBus bus, ToastStackViewModel stack, ITabHostManager tabs)
     {
         ArgumentNullException.ThrowIfNull(bus);
         ArgumentNullException.ThrowIfNull(stack);
+        ArgumentNullException.ThrowIfNull(tabs);
         _stack = stack;
+        _tabs = tabs;
 
         bus.Subscribe<ConnectionEstablishedEvent>(this, e => _ui.Run(() => OnConnected(e)));
         bus.Subscribe<ConnectionClosedEvent>(this, e => _ui.Run(() => OnClosed(e)));
@@ -43,7 +46,7 @@ public sealed class ToastSubscriptionService
         {
             Info("Reconnected", $"Reconnection to {host} succeeded.", seconds: 3);
         }
-        else
+        else if (!IsOnScreen(e.Connection))
         {
             Info("Connected", $"Connected to {host}.", seconds: 2);
         }
@@ -59,6 +62,7 @@ public sealed class ToastSubscriptionService
     private void OnReconnecting(ReconnectingEvent e)
     {
         EndReconnecting(e.Connection.Id);
+        if (IsOnScreen(e.Connection)) return;
         _reconnecting[e.Connection.Id] = _stack.Push(
             "Reconnecting",
             $"Connection to {e.Connection.Hostname} lost — attempt {e.Attempt}/20.",
@@ -97,6 +101,10 @@ public sealed class ToastSubscriptionService
 
     private void OnImported(ConnectionImportedEvent e) =>
         Info("Import complete", $"Imported {e.Count} connection(s) from {e.Source}.", seconds: 3);
+
+    /// <summary>The open tab shows for itself that it connected or is reconnecting. A toast on top
+    /// would only cover it, and the reconnect screen's buttons with it.</summary>
+    private bool IsOnScreen(ConnectionModel connection) => _tabs.ActiveId == connection.Id;
 
     /// <summary>Removes the "Reconnecting" toast. Returns whether there was one.</summary>
     private bool EndReconnecting(Guid connectionId)

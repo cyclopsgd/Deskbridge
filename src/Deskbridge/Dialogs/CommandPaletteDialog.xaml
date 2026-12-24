@@ -9,8 +9,8 @@
     d:DataContext="{d:DesignInstance vm:CommandPaletteViewModel}"
     mc:Ignorable="d"
     IsFooterVisible="False"
-    DialogMaxWidth="480"
-    DialogMaxHeight="480">
+    DialogMaxWidth="560"
+    DialogMaxHeight="560">
 
     <!-- BasedOn style for WPF-UI theming (Pitfall 1: ContentDialog subclasses need this). -->
     <ui:ContentDialog.Resources>
@@ -18,13 +18,13 @@
                TargetType="{x:Type local:CommandPaletteDialog}" />
     </ui:ContentDialog.Resources>
 
-    <!-- UI-SPEC §Command Palette Internal Layout: 480 wide, top-anchored via body Margin. -->
-    <DockPanel Width="480" Margin="0,0,0,0">
+    <DockPanel Width="536">
 
         <!-- Search row (48px height, Search icon + TextBox + Esc hint) -->
         <Border DockPanel.Dock="Top"
                 Height="48"
-                Padding="12,0"
+                Padding="8,0"
+                Margin="0,0,0,8"
                 BorderThickness="0,0,0,1"
                 BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
             <Grid VerticalAlignment="Center">
@@ -58,7 +58,7 @@
                         Margin="8,0,0,0"
                         Background="{DynamicResource ControlFillColorSecondaryBrush}">
                     <TextBlock Text="Esc"
-                               FontSize="11"
+                               FontSize="{DynamicResource DeskbridgeSectionFontSize}"
                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 </Border>
             </Grid>
@@ -84,12 +84,30 @@
                     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     <!-- The search field keeps the keyboard -->
                     <Setter Property="Focusable" Value="False" />
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ListBoxItem">
+                                <Border x:Name="Row" Background="Transparent" Margin="0,0,0,1"
+                                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                                    <ContentPresenter />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                    </Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource DeskbridgeSelectedRowBrush}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
                     <EventSetter Event="PreviewMouseLeftButtonUp" Handler="Row_MouseLeftButtonUp" />
                 </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
                 <DataTemplate DataType="{x:Type vm:CommandPaletteRowViewModel}">
-                    <Border Padding="12,4" MinHeight="40">
+                    <Border Padding="8,4,16,4" MinHeight="40">
                         <Grid VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="24" />
@@ -122,7 +140,7 @@
                                     Background="{DynamicResource ControlFillColorSecondaryBrush}"
                                     Visibility="{Binding Shortcut, Converter={StaticResource NullToCollapsed}}">
                                 <TextBlock Text="{Binding Shortcut}"
-                                           FontSize="11"
+                                           FontSize="{DynamicResource DeskbridgeSectionFontSize}"
                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                             </Border>
                         </Grid>

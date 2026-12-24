@@ -29,7 +29,13 @@
 
         <ui:TitleBar x:Name="AppTitleBar" Grid.Row="0" Title="Deskbridge"
                      Height="{StaticResource TitleBarHeight}"
-                     Visibility="{Binding IsFullscreen, Converter={StaticResource InverseBoolToVisibility}}" />
+                     Visibility="{Binding IsFullscreen, Converter={StaticResource InverseBoolToVisibility}}">
+            <ui:TitleBar.Icon>
+                <!-- A symbol, because the dark app icon all but disappears on a dark title bar -->
+                <ui:SymbolIcon Symbol="Desktop24" FontSize="16"
+                    Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
 
     <Grid x:Name="ShellRoot" Grid.Row="0" Grid.RowSpan="2">
         <!-- Audit U10: chrome sizes come from SpacingResources tokens; rows that
@@ -188,15 +194,6 @@
                                     </Setter.Value>
                                 </Setter>
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding ActivePanelMode}" Value="{x:Static models:PanelMode.Search}">
-                                        <Setter Property="Content">
-                                            <Setter.Value>
-                                                <TextBlock Text="SEARCH"
-                                                    Style="{StaticResource SectionLabelStyle}"
-                                                    Margin="12,8" />
-                                            </Setter.Value>
-                                        </Setter>
-                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding ActivePanelMode}" Value="{x:Static models:PanelMode.Settings}">
                                         <Setter Property="Content">
                                             <Setter.Value>
@@ -216,12 +213,6 @@
                         <!-- Connections panel: ConnectionTreeControl injected via code-behind -->
                         <ContentControl x:Name="ConnectionsContent"
                             Visibility="{Binding IsConnectionsActive, Converter={StaticResource BoolToVisibility}}" />
-
-                        <!-- Search placeholder -->
-                        <TextBlock Text="Search will appear here"
-                            Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                            HorizontalAlignment="Center" VerticalAlignment="Center"
-                            Visibility="{Binding IsSearchActive, Converter={StaticResource BoolToVisibility}}" />
 
                         <!--
                             Phase 6 Plan 06-04 (SEC-03 / SEC-05): Security section per UI-SPEC
@@ -245,8 +236,7 @@
                                                Style="{StaticResource FieldLabelStyle}" />
                                     <ComboBox ItemsSource="{Binding TextScaleOptions}"
                                               SelectedValue="{Binding TextScale}"
-                                              SelectedValuePath="Value"
-                                              Margin="{StaticResource FormFieldSpacing}">
+                                              SelectedValuePath="Value">
                                         <ComboBox.ItemTemplate>
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding DisplayName}" />
@@ -332,8 +322,7 @@
                                                Style="{StaticResource FieldLabelStyle}" />
                                     <ComboBox ItemsSource="{Binding SessionLimitOptions}"
                                               SelectedValue="{Binding GdiWarningThreshold}"
-                                              SelectedValuePath="Value"
-                                              Margin="{StaticResource FormFieldSpacing}">
+                                              SelectedValuePath="Value">
                                         <ComboBox.ItemTemplate>
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding DisplayName}" />
@@ -428,7 +417,7 @@
                         ToolTip="Exit full screen (F11)"
                         Icon="{ui:SymbolIcon FullScreenMinimize20}"
                         Appearance="Transparent"
-                        MinHeight="0" Padding="10,0" FontSize="12"
+                        MinHeight="0" Padding="10,0" FontSize="{DynamicResource DeskbridgeCaptionFontSize}"
                         VerticalAlignment="Stretch"
                         Command="{Binding ExitFullscreenCommand}"
                         Visibility="{Binding IsFullscreen, Converter={StaticResource BoolToVisibility}}" />
@@ -436,7 +425,7 @@
                                   HorizontalScrollBarVisibility="Hidden"
                                   VerticalScrollBarVisibility="Disabled"
                                   PreviewMouseWheel="TabScroller_PreviewMouseWheel">
-                        <ItemsControl ItemsSource="{Binding Tabs}"
+                        <ItemsControl x:Name="TabItems" ItemsSource="{Binding Tabs}"
                             behaviors:TabReorderBehavior.EnableReorder="True">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -527,7 +516,7 @@
                                                     Fill="{DynamicResource DeskbridgeErrorBrush}"
                                                     Visibility="{Binding IsError, Converter={StaticResource BoolToVisibility}}" />
                                                 <!-- Tab title. UI-SPEC §Tab Bar Internal Layout: MinWidth 96, MaxWidth 240, CharacterEllipsis. -->
-                                                <TextBlock Text="{Binding Title}" FontSize="14"
+                                                <TextBlock Text="{Binding Title}" FontSize="{DynamicResource DeskbridgeBodyFontSize}"
                                                     MinWidth="96" MaxWidth="240"
                                                     TextTrimming="CharacterEllipsis"
                                                     VerticalAlignment="Center">
@@ -634,7 +623,7 @@
                                 Style="{StaticResource SubtitleStyle}"
                                 Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                 HorizontalAlignment="Center" />
-                            <TextBlock Text="Open a connection to get started"
+                            <TextBlock Text="Double-click a connection in the list to open it"
                                 Style="{StaticResource HintStyle}"
                                 HorizontalAlignment="Center" Margin="0,4,0,16" />
                             <ui:Button Content="New Connection"
@@ -642,6 +631,29 @@
                                 Icon="{ui:SymbolIcon Add24}"
                                 Command="{Binding ConnectionTree.NewConnectionCommand}"
                                 HorizontalAlignment="Center" />
+                            <Grid HorizontalAlignment="Center" Margin="0,24,0,0">
+                                <Grid.Resources>
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource HintStyle}">
+                                        <Setter Property="Margin" Value="0,2" />
+                                    </Style>
+                                </Grid.Resources>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="Quick Connect" />
+                                <TextBlock Grid.Column="2" Text="Ctrl+T" />
+                                <TextBlock Grid.Row="1" Text="All commands" />
+                                <TextBlock Grid.Row="1" Grid.Column="2" Text="Ctrl+Shift+P" />
+                                <TextBlock Grid.Row="2" Text="Lock" />
+                                <TextBlock Grid.Row="2" Grid.Column="2" Text="Ctrl+L" />
+                            </Grid>
                         </StackPanel>
                         <!-- Snapshot Image for drag/resize (RDP-09, D-13). Collapsed by default;
                              AirspaceSwapper toggles on WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE. -->
@@ -667,8 +679,8 @@
             <DockPanel Margin="{StaticResource StatusBarContentMargin}">
                 <TextBlock DockPanel.Dock="Right"
                     Text="{Binding StatusSecondary}"
-                    Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
-                    VerticalAlignment="Center" FontSize="12"
+                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                    VerticalAlignment="Center" FontSize="{DynamicResource DeskbridgeCaptionFontSize}"
                     HorizontalAlignment="Right" />
 
                 <!-- Phase 7 Plan 07-01 (UPD-02): update badge — visible when update available.
@@ -683,10 +695,10 @@
                     <StackPanel Orientation="Horizontal">
                         <ui:SymbolIcon Symbol="ArrowDownload24"
                             FontSize="14"
-                            Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+                            Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                         <TextBlock Text="{Binding UpdateVersion, StringFormat='v{0}'}"
-                            FontSize="11" Margin="4,0,0,0"
-                            Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                            FontSize="{DynamicResource DeskbridgeCaptionFontSize}" Margin="4,0,0,0"
+                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                             VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
@@ -696,16 +708,17 @@
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
                     Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}"
                     Margin="4,0">
-                    <ui:ProgressRing Width="14" Height="14" IsIndeterminate="True" />
+                    <ui:ProgressRing Width="14" Height="14" IsIndeterminate="True"
+                        Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                     <TextBlock Text="{Binding DownloadProgress, StringFormat='{}{0}%'}"
-                        FontSize="11" Margin="4,0,0,0"
-                        Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                        FontSize="{DynamicResource DeskbridgeCaptionFontSize}" Margin="4,0,0,0"
+                        Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                         VerticalAlignment="Center" />
                 </StackPanel>
 
                 <TextBlock Text="{Binding StatusText}"
-                    Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
-                    VerticalAlignment="Center" FontSize="12" />
+                    Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                    VerticalAlignment="Center" FontSize="{DynamicResource DeskbridgeCaptionFontSize}" />
             </DockPanel>
         </Border>
 
@@ -713,10 +726,9 @@
         <ui:ContentDialogHost x:Name="RootContentDialog" Grid.Row="0" Grid.RowSpan="3" />
 
         <!-- Audit A1 (pre-phase24-audit) + WINFORMS-HOST-AIRSPACE §Popups:
-             the toast stack and the SnackbarPresenter used to be in-window WPF
-             visuals spanning rows 0-2 — the live RDP viewport (a WinForms/ActiveX
-             child HWND) always paints on top of in-window WPF, so every toast and
-             the 15-session GDI snackbar were invisible whenever a session was on
+             the toast stack used to be an in-window WPF visual — the live RDP
+             viewport (a WinForms/ActiveX child HWND) always paints on top of
+             in-window WPF, so every toast was invisible whenever a session was on
              screen (the app's dominant runtime state). A WPF Popup creates its own
              TOP-LEVEL HWND, which occupies its own airspace and renders above any
              WindowsFormsHost (doc-sanctioned mechanism).
@@ -734,7 +746,7 @@
              activation from the RDP session. OverlayPopupRoot deliberately has NO
              Background: with AllowsTransparency=True the popup is a layered
              window, and fully transparent (alpha 0) pixels pass mouse input
-             through to the RDP viewport beneath — only the opaque toast/snackbar
+             through to the RDP viewport beneath — only the opaque toast
              cards are hit-testable.
 
              ACCEPTED TRADE-OFF: as a separate top-level HWND the popup renders
@@ -753,13 +765,6 @@
                PlacementTarget="{Binding ElementName=ViewportGrid}"
                PopupAnimation="None">
             <Grid x:Name="OverlayPopupRoot">
-                <!-- Phase 5 SnackbarPresenter retained — TabHostManager raises the
-                     15-session warning through ISnackbarService (registered against
-                     this x:Name in the MainWindow ctor; XAML namescope connection
-                     works for Popup children). Appearance-based snackbar backgrounds
-                     (Info/Caution) resolve to opaque system fill tokens — no
-                     acrylic/blur over the WFH (WINFORMS-HOST-AIRSPACE §Popups caveat). -->
-                <ui:SnackbarPresenter x:Name="SnackbarPresenter" />
                 <!-- Phase 6 Plan 06-02 (NOTF-01): custom bottom-right toast stack (max 3
                      visible, newest on top, 4th evicts oldest, hover-pause). DataContext
                      is bound to the MainWindowViewModel.ToastStack singleton (inherited

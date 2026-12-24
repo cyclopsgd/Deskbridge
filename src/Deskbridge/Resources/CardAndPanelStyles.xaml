@@ -23,6 +23,11 @@
     <SolidColorBrush x:Key="DeskbridgeCardBackgroundBrush"
                      Color="{DynamicResource ControlFillColorSecondary}" />
 
+    <!-- Selected row in the connection tree and the command palette. The accent at low strength,
+         because the accent fills of WPF-UI's dark theme are too light for white text. -->
+    <Color x:Key="DeskbridgeSelectedRowColor">#660078D4</Color>
+    <SolidColorBrush x:Key="DeskbridgeSelectedRowBrush" Color="{StaticResource DeskbridgeSelectedRowColor}" />
+
     <!-- Card container style (settings cards, property sections) -->
     <Style x:Key="CardContainerStyle" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource DeskbridgeCardBackgroundBrush}" />

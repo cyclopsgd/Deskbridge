@@ -8,7 +8,6 @@
     PrimaryButtonText="Save"
     CloseButtonText="Cancel"
     PrimaryButtonAppearance="Primary"
-    IsPrimaryButtonEnabled="{Binding CanSave}"
     DefaultButton="Primary">
 
     <!-- BasedOn style for WPF-UI theming -->

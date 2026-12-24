@@ -220,6 +220,7 @@ public partial class App : Application
         services.AddSingleton<IConnectionPipelineStage, CreateHostStage>();
         services.AddSingleton<IConnectionPipelineStage, ConnectStage>();
         services.AddSingleton<IConnectionPipelineStage, UpdateRecentsStage>();
+        services.AddSingleton<IConnectionPipelineStage, RememberLoginStage>();
 
         // Pipeline stages (disconnect)
         services.AddSingleton<IDisconnectPipelineStage, DisconnectStage>();
@@ -262,7 +263,7 @@ public partial class App : Application
             new ConnectionQueryService(sp.GetRequiredService<IConnectionStore>()));
 
         // WPF-UI services (for Phases 3+ and 6)
-        services.AddSingleton<ISnackbarService, SnackbarService>();
+        services.AddSingleton<ISnackbarService, ToastSnackbarService>();
         services.AddSingleton<IContentDialogService, ContentDialogService>();
         services.AddSingleton<IDialogCoordinator, DialogCoordinator>();
 
@@ -455,7 +456,6 @@ public partial class App : Application
         // registration resolves it.
         services.AddSingleton<MainWindow>(sp => new MainWindow(
             sp.GetRequiredService<ViewModels.MainWindowViewModel>(),
-            sp.GetRequiredService<ISnackbarService>(),
             sp.GetRequiredService<IContentDialogService>(),
             sp.GetRequiredService<Views.ConnectionTreeControl>(),
             sp.GetRequiredService<IConnectionCoordinator>(),

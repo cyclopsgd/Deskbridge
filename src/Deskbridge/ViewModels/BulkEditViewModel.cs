@@ -188,8 +188,8 @@ public partial class BulkEditViewModel : ObservableObject
     }
 
     /// <summary>
-    /// True when at least one field is enabled. Drives the dialog's Apply button
-    /// (IsPrimaryButtonEnabled). Recomputed whenever any per-field enable flag changes.
+    /// True when at least one field is enabled. Without one there is
+    /// nothing to apply, and the dialog says so. Recomputed whenever any per-field enable flag changes.
     /// </summary>
     public bool CanApply =>
         IsHostnameEnabled || IsPortEnabled || IsCredentialModeEnabled

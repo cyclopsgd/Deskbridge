@@ -4,6 +4,5 @@ public enum PanelMode
 {
     None,
     Connections,
-    Search,
     Settings
 }

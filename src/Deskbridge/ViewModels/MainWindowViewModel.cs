@@ -246,7 +246,6 @@ public partial class MainWindowViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsPanelVisible))]
     [NotifyPropertyChangedFor(nameof(IsPanelShown))]
     [NotifyPropertyChangedFor(nameof(IsConnectionsActive))]
-    [NotifyPropertyChangedFor(nameof(IsSearchActive))]
     [NotifyPropertyChangedFor(nameof(IsSettingsActive))]
     public partial PanelMode ActivePanelMode { get; set; } = PanelMode.Connections;
 
@@ -273,7 +272,6 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     public bool IsConnectionsActive => ActivePanelMode == PanelMode.Connections;
-    public bool IsSearchActive => ActivePanelMode == PanelMode.Search;
     public bool IsSettingsActive => ActivePanelMode == PanelMode.Settings;
 
     // Tab state

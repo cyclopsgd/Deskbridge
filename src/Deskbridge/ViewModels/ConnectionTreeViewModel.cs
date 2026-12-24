@@ -459,8 +459,9 @@ public partial class ConnectionTreeViewModel : ObservableObject
         ApplySearchFilter(SearchText);
 
         if (selected.Count == 0 && primary is null) return;
-        var found = selected.Select(id => FindItemById(_fullTree, id)).OfType<TreeItemViewModel>().ToList();
-        Select(found, primary is { } p ? FindItemById(_fullTree, p) : null);
+        // The row on screen if there is one: a search has folder rows of its own.
+        TreeItemViewModel? Find(Guid id) => FindItemById(RootItems, id) ?? FindItemById(_fullTree, id);
+        Select(selected.Select(Find).OfType<TreeItemViewModel>().ToList(), primary is { } p ? Find(p) : null);
         RefreshQuickProperties();
     }
 
@@ -526,11 +527,21 @@ public partial class ConnectionTreeViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(value))
         {
             _searchDebouncer.Cancel();
-            ApplySearchFilter(value);
+            Search(value);
             return;
         }
         var snapshot = value;
-        _searchDebouncer.Schedule(() => ApplySearchFilter(snapshot));
+        _searchDebouncer.Schedule(() => Search(snapshot));
+    }
+
+    /// <summary>Shows what matches. What the search hides is no longer selected, so that nothing
+    /// out of sight can be deleted or edited.</summary>
+    private void Search(string text)
+    {
+        ApplySearchFilter(text);
+        if (SelectedItems.Count == 0 && PrimarySelectedItem is null) return;
+        var shown = SelectedItems.Select(i => FindItemById(RootItems, i.Id)).OfType<TreeItemViewModel>().ToList();
+        Select(shown, PrimarySelectedItem is { } primary ? FindItemById(RootItems, primary.Id) : null);
     }
 
     /// <summary>
@@ -548,36 +559,39 @@ public partial class ConnectionTreeViewModel : ObservableObject
             return;
         }
 
-        // Flatten tree and filter by name/hostname match
-        var searchLower = value.ToLowerInvariant();
-        var flatMatches = new ObservableCollection<TreeItemViewModel>();
-        FlattenAndFilter(_fullTree, searchLower, flatMatches);
-        RootItems = flatMatches;
+        RootItems = new ObservableCollection<TreeItemViewModel>(Matching(_fullTree, value.Trim(), all: false));
     }
 
-    private static void FlattenAndFilter(
-        IEnumerable<TreeItemViewModel> items,
-        string searchLower,
-        ObservableCollection<TreeItemViewModel> results)
+    /// <summary>
+    /// The matching connections inside the folders they are in, all open. A folder whose own name
+    /// matches shows everything in it.
+    /// </summary>
+    private static IEnumerable<TreeItemViewModel> Matching(
+        IEnumerable<TreeItemViewModel> items, string text, bool all)
     {
         foreach (var item in items)
         {
-            if (item is ConnectionTreeItemViewModel conn)
+            if (item is GroupTreeItemViewModel group)
             {
-                if (conn.Name.Contains(searchLower, StringComparison.OrdinalIgnoreCase) ||
-                    conn.Hostname.Contains(searchLower, StringComparison.OrdinalIgnoreCase))
+                var named = all || group.Name.Contains(text, StringComparison.OrdinalIgnoreCase);
+                var children = new ObservableCollection<TreeItemViewModel>(Matching(group.Children, text, named));
+                if (!named && children.Count == 0) continue;
+                yield return new GroupTreeItemViewModel
                 {
-                    results.Add(conn);
-                }
+                    Id = group.Id,
+                    Name = group.Name,
+                    ParentGroupId = group.ParentGroupId,
+                    SortOrder = group.SortOrder,
+                    HasCredentials = group.HasCredentials,
+                    Depth = group.Depth,
+                    Children = children,
+                };
             }
-            else if (item is GroupTreeItemViewModel group)
+            else if (all || item is ConnectionTreeItemViewModel connection
+                     && (connection.Name.Contains(text, StringComparison.OrdinalIgnoreCase)
+                         || connection.Hostname.Contains(text, StringComparison.OrdinalIgnoreCase)))
             {
-                if (group.Name.Contains(searchLower, StringComparison.OrdinalIgnoreCase))
-                {
-                    results.Add(group);
-                }
-                // Always recurse into children for connections inside groups
-                FlattenAndFilter(group.Children, searchLower, results);
+                yield return item;
             }
         }
     }

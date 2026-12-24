@@ -41,10 +41,7 @@ public partial class ConnectionEditorViewModel : ObservableObject
     public partial string Name { get; set; } = string.Empty;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSave))]
     public partial string Hostname { get; set; } = string.Empty;
-
-    public bool CanSave => !string.IsNullOrWhiteSpace(Hostname);
 
     // Text, so that something that is no number reaches Validate and gets a message.
     [ObservableProperty]

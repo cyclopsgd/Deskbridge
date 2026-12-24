@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Controls;
 using Deskbridge.Core.Services;
 using Wpf.Ui.Controls;
@@ -22,12 +23,17 @@ public partial class QuickConnectDialog : ContentDialog
     private void TargetBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         Target = QuickConnectTarget.Parse(TargetBox.Text);
-        IsPrimaryButtonEnabled = Target is not null;
+        ErrorText.Visibility = Visibility.Collapsed;
     }
 
     protected override void OnButtonClick(ContentDialogButton button)
     {
-        if (button == ContentDialogButton.Primary && Target is null) return;
+        // Not IsPrimaryButtonEnabled: WPF-UI hides a disabled button and makes Enter cancel.
+        if (button == ContentDialogButton.Primary && Target is null)
+        {
+            ErrorText.Visibility = Visibility.Visible;
+            return;
+        }
         base.OnButtonClick(button);
     }
 }

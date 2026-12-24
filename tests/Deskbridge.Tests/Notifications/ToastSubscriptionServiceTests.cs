@@ -52,7 +52,7 @@ public sealed class ToastSubscriptionServiceTests
            .Do(ci => handlers[typeof(ConnectionImportedEvent)] = ci.ArgAt<Action<ConnectionImportedEvent>>(1));
 
         var stack = new ToastStackViewModel();
-        _ = new ToastSubscriptionService(bus, stack);
+        _ = new ToastSubscriptionService(bus, stack, Substitute.For<ITabHostManager>());
 
         return (stack, handlers);
     }
@@ -283,7 +283,7 @@ public sealed class ToastSubscriptionServiceTests
         {
             var bus = Substitute.For<IEventBus>();
             var stack = new ToastStackViewModel();
-            _ = new ToastSubscriptionService(bus, stack);
+            _ = new ToastSubscriptionService(bus, stack, Substitute.For<ITabHostManager>());
 
             bus.Received(1).Subscribe<ConnectionEstablishedEvent>(Arg.Any<object>(), Arg.Any<Action<ConnectionEstablishedEvent>>());
             bus.Received(1).Subscribe<ConnectionClosedEvent>(Arg.Any<object>(), Arg.Any<Action<ConnectionClosedEvent>>());

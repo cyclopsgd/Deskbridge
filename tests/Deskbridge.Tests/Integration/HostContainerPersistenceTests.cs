@@ -84,21 +84,16 @@ public sealed class HostContainerPersistenceTests
                 AppContext.BaseDirectory,
                 "../../../../../src/Deskbridge/MainWindow.xaml"));
         File.Exists(xamlPath).Should().BeTrue("MainWindow.xaml must exist on disk");
-        var text = File.ReadAllText(xamlPath);
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var window = System.Xml.Linq.XDocument.Load(xamlPath);
 
-        // Contract: HostContainer is a named Grid, and it is a child of ViewportGrid.
-        text.Should().Contain("x:Name=\"HostContainer\"",
-            "Phase 5 D-04: MainWindow.xaml must define a named persistent host container");
-
-        // Tight structural check: the HostContainer opening must appear AFTER the
-        // ViewportGrid opening and BEFORE ViewportGrid's closing tag.
-        var viewportStart = text.IndexOf("x:Name=\"ViewportGrid\"");
-        var viewportEnd = text.IndexOf("</Grid>", viewportStart);
-        var hostIdx = text.IndexOf("x:Name=\"HostContainer\"");
-        viewportStart.Should().BePositive();
-        viewportEnd.Should().BePositive();
-        hostIdx.Should().BeGreaterThan(viewportStart);
-        hostIdx.Should().BeLessThan(viewportEnd, "HostContainer must be a descendant of ViewportGrid");
+        // Contract: HostContainer is a named Grid, and it is inside ViewportGrid.
+        var viewport = window.Descendants().Should()
+            .ContainSingle(e => (string?)e.Attribute(x + "Name") == "ViewportGrid").Subject;
+        viewport.Descendants().Should()
+            .ContainSingle(e => (string?)e.Attribute(x + "Name") == "HostContainer",
+                "Phase 5 D-04: the persistent host container must be a descendant of ViewportGrid")
+            .Which.Name.LocalName.Should().Be("Grid");
     }
 
     // ---------------------------------------------------------------- behavior tests

@@ -23,10 +23,7 @@ public partial class GroupEditorViewModel : ObservableObject
     // --- Properties ---
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSave))]
     public partial string Name { get; set; } = string.Empty;
-
-    public bool CanSave => !string.IsNullOrWhiteSpace(Name);
 
     [ObservableProperty]
     public partial Guid? ParentGroupId { get; set; }
@@ -94,7 +91,7 @@ public partial class GroupEditorViewModel : ObservableObject
     /// <summary>Fills <see cref="Error"/> with what is wrong. True when nothing is.</summary>
     public bool Validate()
     {
-        Error = !CanSave ? "Enter a name."
+        Error = string.IsNullOrWhiteSpace(Name) ? "Enter a name."
             : string.IsNullOrWhiteSpace(CredentialUsername) && _password.Length > 0 ? "Enter the username that goes with the password."
             : !string.IsNullOrWhiteSpace(CredentialUsername) && _password.Length == 0 && !HasStoredLogin ? "Enter the password too, or leave the username empty."
             : null;

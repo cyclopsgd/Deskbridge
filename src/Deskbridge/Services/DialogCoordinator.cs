@@ -1,5 +1,6 @@
 using System.Windows.Threading;
 using Deskbridge.Core.Interfaces;
+using Deskbridge.Dialogs;
 using Deskbridge.Protocols.Rdp;
 using Wpf.Ui;
 using Wpf.Ui.Controls;
@@ -125,6 +126,22 @@ public sealed class DialogCoordinator : IDialogCoordinator
     {
         var host = _dialogs.GetDialogHostEx()
             ?? throw new InvalidOperationException("The window has no dialog host yet.");
-        return create(host).ShowAsync();
+        var dialog = create(host);
+        dialog.Loaded += AlignContent;
+        return dialog.ShowAsync();
+    }
+
+    /// <summary>
+    /// WPF-UI keeps 12 pixels free beside the content for a scroll bar, so fields end short of the
+    /// buttons under them. This moves the scroll bar into the dialog's side margin.
+    /// </summary>
+    private static void AlignContent(object sender, System.Windows.RoutedEventArgs e)
+    {
+        var dialog = (ContentDialog)sender;
+        dialog.Loaded -= AlignContent;
+        if (dialog.Template?.FindName("PART_ContentScroll", dialog) is not System.Windows.FrameworkElement scroll) return;
+        scroll.Margin = dialog is CommandPaletteDialog ? new(-12, 0, -24, -8) : new(0, 20, -12, 20);
+        // Otherwise it can take the keyboard focus, and then has an outline all around the content.
+        scroll.Focusable = false;
     }
 }

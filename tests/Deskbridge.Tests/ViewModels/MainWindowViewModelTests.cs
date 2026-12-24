@@ -77,9 +77,9 @@ public class MainWindowViewModelTests
     public void TogglePanel_DifferentMode_SwitchesPanel()
     {
         _sut.TogglePanelCommand.Execute(PanelMode.Connections);
-        _sut.TogglePanelCommand.Execute(PanelMode.Search);
+        _sut.TogglePanelCommand.Execute(PanelMode.Settings);
 
-        _sut.ActivePanelMode.Should().Be(PanelMode.Search);
+        _sut.ActivePanelMode.Should().Be(PanelMode.Settings);
         _sut.IsPanelVisible.Should().BeTrue();
     }
 
@@ -88,23 +88,11 @@ public class MainWindowViewModelTests
     {
         _sut.IsConnectionsActive.Should().BeTrue();
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Search);
+        _sut.TogglePanelCommand.Execute(PanelMode.Settings);
         _sut.IsConnectionsActive.Should().BeFalse();
 
         _sut.TogglePanelCommand.Execute(PanelMode.Connections);
         _sut.IsConnectionsActive.Should().BeTrue();
-    }
-
-    [Fact]
-    public void IsSearchActive_TrueOnlyWhenModeIsSearch()
-    {
-        _sut.IsSearchActive.Should().BeFalse();
-
-        _sut.TogglePanelCommand.Execute(PanelMode.Search);
-        _sut.IsSearchActive.Should().BeTrue();
-
-        _sut.TogglePanelCommand.Execute(PanelMode.Settings);
-        _sut.IsSearchActive.Should().BeFalse();
     }
 
     [Fact]
@@ -134,7 +122,6 @@ public class MainWindowViewModelTests
         changedProperties.Should().Contain(nameof(MainWindowViewModel.ActivePanelMode));
         changedProperties.Should().Contain(nameof(MainWindowViewModel.IsPanelVisible));
         changedProperties.Should().Contain(nameof(MainWindowViewModel.IsConnectionsActive));
-        changedProperties.Should().Contain(nameof(MainWindowViewModel.IsSearchActive));
         changedProperties.Should().Contain(nameof(MainWindowViewModel.IsSettingsActive));
     }
 

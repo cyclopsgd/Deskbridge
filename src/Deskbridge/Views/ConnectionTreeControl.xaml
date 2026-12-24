@@ -223,7 +223,7 @@
                                                VerticalAlignment="Center"
                                                Margin="2,0,0,0"
                                                RadiusX="1" RadiusY="1"
-                                               Fill="{DynamicResource SystemAccentColorPrimaryBrush}"
+                                               Fill="{DynamicResource AccentTextFillColorPrimaryBrush}"
                                                Visibility="Collapsed" />
 
                                     <!-- Content indented by depth * 19px -->
@@ -327,7 +327,7 @@
                                             <ColorAnimation
                                                 Storyboard.TargetName="RowBrush"
                                                 Storyboard.TargetProperty="Color"
-                                                To="{StaticResource SystemAccentColorSecondary}"
+                                                To="{StaticResource DeskbridgeSelectedRowColor}"
                                                 Duration="0:0:0.08" />
                                         </Storyboard>
                                     </BeginStoryboard>
@@ -507,7 +507,7 @@
                 <TextBlock Text="No connections yet"
                     Style="{StaticResource BodyMutedStyle}"
                     HorizontalAlignment="Center" />
-                <ui:Button Content="New connection"
+                <ui:Button Content="New Connection"
                     Icon="{ui:SymbolIcon Add24}"
                     Appearance="Secondary"
                     HorizontalAlignment="Center" Margin="0,12,0,0"

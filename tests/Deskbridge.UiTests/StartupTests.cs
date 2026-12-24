@@ -7,7 +7,7 @@ public sealed class StartupTests
     [Fact]
     public Task AnEmptyApp_SaysHowToBegin() => Ui.Run(ui =>
     {
-        Ui.TextIn(ui.Window).Should().Contain("New connection").And.Contain("Ready");
+        Ui.TextIn(ui.Window).Should().Contain("New Connection").And.Contain("Ready");
         ui.Dialog.Should().BeNull();
         ui.IsLocked.Should().BeFalse();
         return Task.CompletedTask;

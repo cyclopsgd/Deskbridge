@@ -8,7 +8,6 @@
     PrimaryButtonText="Connect"
     CloseButtonText="Cancel"
     PrimaryButtonAppearance="Primary"
-    IsPrimaryButtonEnabled="False"
     DefaultButton="Primary">
 
     <ui:ContentDialog.Resources>
@@ -22,6 +21,12 @@
             PlaceholderText="Hostname or IP address, port optional"
             AutomationProperties.Name="Computer"
             TextChanged="TargetBox_TextChanged" />
+        <TextBlock x:Name="ErrorText"
+            Text="Enter a hostname or an IP address, such as server01 or 10.0.0.5:3390."
+            Style="{StaticResource ErrorTextStyle}"
+            TextWrapping="Wrap"
+            Visibility="Collapsed"
+            Margin="0,8,0,0" />
         <TextBlock Text="You sign in next. The connection is not added to your list."
             Style="{StaticResource HintStyle}"
             TextWrapping="Wrap"
