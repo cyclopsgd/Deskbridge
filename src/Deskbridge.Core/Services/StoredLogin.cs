@@ -31,6 +31,25 @@ public static class StoredLogin
         static bool Same(string? a, string? b) => string.Equals(a ?? "", b ?? "", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Some older connections have their user name only next to the password. Everything now shows
+    /// and edits the connection's own, so this copies it there, once per installation.
+    /// </summary>
+    public static void FillInUserNames(ICredentialService credentials, IConnectionStore store)
+    {
+        List<ConnectionModel> filled = [];
+        foreach (var connection in store.GetAll())
+        {
+            if (connection.CredentialMode == CredentialMode.Prompt || !string.IsNullOrWhiteSpace(connection.Username)) continue;
+            if (credentials.GetForConnection(connection) is not { UserName.Length: > 0 } login) continue;
+            var copy = connection.Clone();
+            copy.Username = login.UserName;
+            if (!string.IsNullOrEmpty(login.Domain)) copy.Domain = login.Domain;
+            filled.Add(copy);
+        }
+        if (filled.Count > 0) store.SaveBatch(filled, []);
+    }
+
     /// <summary>Removes the saved password. Throws when it is still there afterwards.</summary>
     public static void Remove(ICredentialService credentials, ConnectionModel connection)
     {

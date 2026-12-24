@@ -288,6 +288,47 @@ internal sealed class Ui
         await Settle();
     }
 
+    /// <summary>Double-clicks the element.</summary>
+    public async Task DoubleClick(UIElement element)
+    {
+        // Two clicks this close together count as one double click, wherever they come from.
+        for (var click = 0; click < 2; click++)
+        {
+            var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent };
+            typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))!.GetSetMethod(nonPublic: true)!.Invoke(args, [click + 1]);
+            element.RaiseEvent(args);
+        }
+        await Settle();
+    }
+
+    /// <summary>
+    /// Right-clicks a row and chooses an item in the menu that opens, or in its submenu. Returns
+    /// what the menu had to offer.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> Menu(string row, params string[] path)
+    {
+        var target = Row(row);
+        await MouseClick(target, MouseButton.Right);
+        var menu = target.ContextMenu ?? throw new InvalidOperationException($"\"{row}\" has no menu.");
+        menu.PlacementTarget = target;
+        menu.IsOpen = true;
+        await Settle();
+        ItemsControl level = menu;
+        var labels = level.Items.OfType<MenuItem>().Select(i => (string)i.Header).ToList();
+        foreach (var label in path)
+        {
+            var item = level.Items.OfType<MenuItem>().Single(i => (string)i.Header == label);
+            item.IsEnabled.Should().BeTrue($"\"{label}\" is chosen");
+            if (label != path[^1]) { level = item; continue; }
+            item.Command.Should().NotBeNull($"\"{label}\" has to do something");
+            item.Command.CanExecute(item.CommandParameter).Should().BeTrue();
+            item.Command.Execute(item.CommandParameter);
+        }
+        menu.IsOpen = false;
+        await Settle();
+        return labels;
+    }
+
     /// <summary>Goes to a text field and replaces what is in it, without leaving the field.</summary>
     public async Task Type(TextBox field, string text)
     {

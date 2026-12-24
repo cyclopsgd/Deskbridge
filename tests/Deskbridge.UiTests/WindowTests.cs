@@ -1,0 +1,199 @@
+using Deskbridge.Core.Settings;
+using Deskbridge.Models;
+
+namespace Deskbridge.UiTests;
+
+/// <summary>The window itself: full screen, minimising, settings, updates and unexpected errors.</summary>
+public sealed class WindowTests
+{
+    private static void WithPassword(Ui.Options o)
+    {
+        o.RequirePassword = true;
+        o.Password = "right";
+    }
+
+    [Fact]
+    public Task F11_IsFullScreen_AndEscapeGoesBack() => Ui.Run(async ui =>
+    {
+        var (style, state) = (ui.Window.WindowStyle, ui.Window.WindowState);
+        await ui.Press(Key.F11);
+        (ui.Window.WindowStyle, ui.Window.WindowState).Should().Be((WindowStyle.None, WindowState.Maximized));
+        Ui.TextIn(ui.Window).Should().NotContain("CONNECTIONS");
+
+        await ui.Press(Key.Escape);
+        (ui.Window.WindowStyle, ui.Window.WindowState).Should().Be((style, state));
+        Ui.TextIn(ui.Window).Should().Contain("CONNECTIONS");
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task Minimising_LocksOnlyIfAskedTo(bool asked) => Ui.Run(WithPassword, async ui =>
+    {
+        await ui.Unlock("right");
+        ui.Main.LockOnMinimise = asked;
+
+        ui.Window.WindowState = WindowState.Minimized;
+        await ui.Settle();
+        ui.IsLocked.Should().Be(asked);
+
+        ui.Window.WindowState = WindowState.Normal;
+        await ui.Settle();
+        ui.IsLocked.Should().Be(asked);
+    });
+
+    [Fact]
+    public Task TheWindow_OpensWhereItWasClosed() => Ui.Run(async ui =>
+    {
+        ui.Window.Width = 1234;
+        ui.Main.SidebarWidth = 333;
+        ui.Window.WindowState = WindowState.Minimized;
+        await ui.Settle();
+
+        await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
+        await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
+
+        var saved = ui.SettingsOnDisk().Window;
+        (saved.Width, saved.SidebarWidth, saved.IsMaximized).Should().Be((1234, 333, false));
+    });
+
+    [Fact]
+    public Task TextSize_ChangesTheText_AndIsSaved() => Ui.Run(async ui =>
+    {
+        double Size() => (double)Application.Current.Resources["DeskbridgeBodyFontSize"];
+        var normal = Size();
+
+        ui.Main.TextScale = TextScale.Large;
+        Size().Should().BeGreaterThan(normal);
+        await Ui.Until(() => ui.SettingsOnDisk().Appearance?.TextScale == TextScale.Large, "the setting to be saved");
+
+        ui.Main.TextScale = TextScale.Default;
+        Size().Should().Be(normal);
+    });
+
+    [Fact]
+    public Task AnUpdate_IsDownloaded_AndInstalledAfterClosingTheSessions() => Ui.Run(
+        o => o.Connections.Add(new ConnectionModel { Name = "one", Hostname = "one.example", CredentialMode = CredentialMode.Own }),
+        async ui =>
+        {
+            ui.Credentials.StoreForConnection(ui.Connection("one"), "bob", null, "secret");
+            var session = await ui.Open("one");
+            var updates = ui.Get<IUpdateService>();
+            var ended = false;
+            updates.When(u => u.ApplyUpdatesAndRestart()).Do(_ => ended = session.IsDisposed);
+            ui.Bus.Publish(new UpdateAvailableEvent("9.9.9"));
+            await ui.Settle();
+
+            await ui.Click("v9.9.9");
+            await ui.WaitForDialog<UpdateConfirmDialog>();
+            await ui.Click("Later");
+            await ui.WaitForNoDialog();
+            updates.DidNotReceive().ApplyUpdatesAndRestart();
+            session.IsConnected.Should().BeTrue();
+
+            await ui.Click("v9.9.9");
+            await ui.WaitForDialog<UpdateConfirmDialog>();
+            await ui.Click("Restart Now");
+            await Ui.Until(() => updates.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(IUpdateService.ApplyUpdatesAndRestart)), "the restart");
+            ended.Should().BeTrue("restarting ends the process at once");
+        });
+
+    [Fact]
+    public Task AnUpdateThatFailsToDownload_CanBeTriedAgain() => Ui.Run(async ui =>
+    {
+        ui.Get<IUpdateService>().DownloadUpdatesAsync(Arg.Any<IProgress<int>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new IOException("offline")));
+        ui.Bus.Publish(new UpdateAvailableEvent("9.9.9"));
+        await ui.Settle();
+
+        await ui.Click("v9.9.9");
+
+        ui.Dialog.Should().BeNull();
+        ui.Main.ToastStack.Items.Should().ContainSingle(t => t.Title == "Update not downloaded");
+        ui.Main.IsDownloading.Should().BeFalse();
+    });
+
+    [Fact]
+    public Task AnUnexpectedError_ShowsADialog_OverTheSession() => Ui.Run(
+        o => o.Connections.Add(new ConnectionModel { Name = "one", Hostname = "one.example", CredentialMode = CredentialMode.Own }),
+        async ui =>
+        {
+            ui.Credentials.StoreForConnection(ui.Connection("one"), "bob", null, "secret");
+            await ui.Open("one");
+
+            CrashHandler.TryShowCrashDialog(new InvalidOperationException("first")).Should().BeTrue();
+            CrashHandler.TryShowCrashDialog(new InvalidOperationException("second")).Should().BeTrue();
+            await ui.WaitForDialog<CrashDialog>();
+            ui.Visible().Should().BeEmpty();
+
+            await ui.Click("Keep Working");
+            await ui.WaitForNoDialog();
+            ui.Visible().Should().Equal("one");
+        });
+
+    [Fact]
+    public Task ChangingThePassword_NeedsTheOldOne() => Ui.Run(WithPassword, async ui =>
+    {
+        await ui.Unlock("right");
+        ui.Main.ActivePanelMode = PanelMode.Settings;
+        await ui.Settle();
+
+        await ui.Click("Change password");
+        var dialog = await ui.WaitForDialog<ChangePasswordDialog>();
+        await Fill("wrong", "a new password", "a new password");
+        ui.Password.Value.Should().Be("right");
+        ui.Dialog.Should().BeSameAs(dialog);
+
+        await Fill("right", "a new password", "a typo");
+        ui.Password.Value.Should().Be("right");
+
+        await Fill("right", "a new password", "a new password");
+        await ui.WaitForNoDialog();
+        ui.Password.Value.Should().Be("a new password");
+
+        async Task Fill(params string[] values)
+        {
+            var fields = Ui.Find<Wpf.Ui.Controls.PasswordBox>(dialog).Where(f => f.IsVisible).ToList();
+            foreach (var (field, value) in fields.Zip(values)) field.Password = value;
+            await ui.Click("Change", dialog);
+        }
+    });
+
+    [Fact]
+    public Task WrongPasswords_HaveToWait() => Ui.Run(WithPassword, async ui =>
+    {
+        ui.Password.LockedOutUntil = DateTime.UtcNow.AddSeconds(2);
+        await ui.Unlock("wrong");
+        Input(ui).IsEnabled.Should().BeFalse();
+        Ui.TextIn(ui.Window).Should().Contain("Too many wrong tries");
+
+        await Ui.Until(() => Input(ui).IsEnabled, "the wait to end");
+        await ui.Unlock("right");
+        ui.IsLocked.Should().BeFalse();
+    });
+
+    [Fact]
+    public Task SettingAPassword_OnTheFirstStart() => Ui.Run(o => o.RequirePassword = true, async ui =>
+    {
+        var screen = Ui.Find<LockScreenView>(ui.Window).Single();
+        var fields = Ui.Find<Wpf.Ui.Controls.PasswordBox>(screen).Where(f => f.IsVisible).ToList();
+        fields.Should().HaveCount(2);
+
+        (fields[0].Password, fields[1].Password) = ("long enough", "something else");
+        await ui.Click("Set Password", screen);
+        ui.Password.Value.Should().BeNull();
+        ui.IsLocked.Should().BeTrue();
+
+        (fields[0].Password, fields[1].Password) = ("long enough", "long enough");
+        await ui.Click("Set Password", screen);
+        ui.Password.Value.Should().Be("long enough");
+        ui.IsLocked.Should().BeFalse();
+
+        await ui.Lock();
+        await ui.Unlock("long enough");
+        ui.IsLocked.Should().BeFalse();
+    });
+
+    private static UIElement Input(Ui ui) =>
+        (UIElement)Ui.Find<LockScreenView>(ui.Window).Single().FindName("InputPanel");
+}

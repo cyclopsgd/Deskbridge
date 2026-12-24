@@ -190,7 +190,9 @@ public partial class App : Application
         {
             var settings = _serviceProvider!.GetRequiredService<IWindowStateService>();
             if ((await settings.LoadAsync()).LegacyLoginsCopied) return;
-            _serviceProvider!.GetRequiredService<WindowsCredentialService>().CopyLegacyLogins(connectionStore);
+            var credentials = _serviceProvider!.GetRequiredService<WindowsCredentialService>();
+            credentials.CopyLegacyLogins(connectionStore);
+            StoredLogin.FillInUserNames(credentials, connectionStore);
             await settings.UpdateAsync(s => s with { LegacyLoginsCopied = true });
         }
         catch (Exception ex)

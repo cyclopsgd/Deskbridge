@@ -169,7 +169,7 @@ public partial class ConnectionTreeControl : UserControl
                 }
                 break;
 
-            case Key.C when Keyboard.Modifiers.HasFlag(ModifierKeys.Control):
+            case Key.C when e.KeyboardDevice.Modifiers == ModifierKeys.Control:
                 // Ctrl+C: Copy hostname of PrimarySelectedItem
                 if (_viewModel.PrimarySelectedItem is ConnectionTreeItemViewModel connForCopy)
                 {

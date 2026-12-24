@@ -56,12 +56,12 @@
 
         <!-- Username -->
         <TextBlock Text="Username" Style="{StaticResource FieldLabelStyle}" />
-        <ui:TextBox Text="{Binding CredentialUsername}"
+        <ui:TextBox Text="{Binding CredentialUsername, UpdateSourceTrigger=PropertyChanged}"
             PlaceholderText="username" Margin="{StaticResource FormFieldSpacing}" />
 
         <!-- Domain -->
         <TextBlock Text="Domain" Style="{StaticResource FieldLabelStyle}" />
-        <ui:TextBox Text="{Binding CredentialDomain}"
+        <ui:TextBox Text="{Binding CredentialDomain, UpdateSourceTrigger=PropertyChanged}"
             PlaceholderText="domain (optional)" Margin="{StaticResource FormFieldSpacing}" />
 
         <!-- Password -->

@@ -89,6 +89,8 @@ public sealed class FakePassword : IMasterPasswordService
 {
     public string? Value { get; set; }
     public string Mode { get; set; } = "password";
+    public DateTime LockedOutUntil { get; set; }
+    public TimeSpan RemainingWait => LockedOutUntil > DateTime.UtcNow ? LockedOutUntil - DateTime.UtcNow : TimeSpan.Zero;
 
     public bool IsMasterPasswordSet() => Value is not null;
     public void SetMasterPassword(string password) => SetMasterPassword(password, "password");

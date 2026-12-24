@@ -44,6 +44,7 @@ copy the folder `%AppData%\Deskbridge` somewhere before you begin.
 **Connections and logins**
 - Quick edits below the list are saved to the connection they were typed in, one field at a time.
 - Changes to a user name, domain or password take effect everywhere, also in bulk edit and on folders.
+- Pressing Enter in a text field of an editor keeps what you just typed.
 - Deleting a folder deletes what is in it, after telling you how much that is. Dragging keeps the order.
 - Search shows results inside their folders, and only acts on what you can see.
 - The user name of a connection wins over the one stored next to its password.

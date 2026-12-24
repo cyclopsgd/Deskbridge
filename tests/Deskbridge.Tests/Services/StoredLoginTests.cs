@@ -48,6 +48,25 @@ public sealed class StoredLoginTests
     }
 
     [Fact]
+    public void FillInUserNames_CopiesNamesTheConnectionsLack()
+    {
+        var (without, with, unsaved, asks) = (Own(null, "OLD"), Own("alice"), Own(null), Own(null));
+        asks.CredentialMode = CredentialMode.Prompt;
+        foreach (var c in new[] { without, with, asks })
+            _credentials.GetForConnection(c).Returns(new NetworkCredential("bob", "secret", "CORP"));
+        var store = Substitute.For<IConnectionStore>();
+        store.GetAll().Returns([without, with, unsaved, asks]);
+        List<ConnectionModel> saved = [];
+        store.SaveBatch(Arg.Do<IEnumerable<ConnectionModel>>(saved.AddRange), Arg.Any<IEnumerable<ConnectionGroup>>());
+
+        StoredLogin.FillInUserNames(_credentials, store);
+
+        saved.Should().ContainSingle();
+        (saved[0].Id, saved[0].Username, saved[0].Domain).Should().Be((without.Id, "bob", "CORP"));
+        without.Username.Should().BeNull("the connection in use only changes when saving worked");
+    }
+
+    [Fact]
     public void Remove_WhenWindowsKeepsThePassword_Throws()
     {
         var connection = Own("bob");

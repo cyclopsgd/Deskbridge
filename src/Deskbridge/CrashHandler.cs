@@ -130,7 +130,7 @@ public static class CrashHandler
     /// further ones are only logged. Returns <c>true</c> when the dispatcher hook can set
     /// <c>e.Handled</c> and the app goes on; <c>false</c> before there is a window to show it in.
     /// </summary>
-    private static bool TryShowCrashDialog(Exception ex)
+    internal static bool TryShowCrashDialog(Exception ex)
     {
         try
         {

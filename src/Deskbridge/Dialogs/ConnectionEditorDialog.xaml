@@ -100,7 +100,7 @@
                 <!-- Credential fields (visible when not Prompt, enabled when Own) -->
                 <StackPanel Visibility="{Binding IsCredentialFieldsVisible, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock Text="Username" Style="{StaticResource FieldLabelStyle}" />
-                    <ui:TextBox Text="{Binding Username}"
+                    <ui:TextBox Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}"
                         PlaceholderText="username"
                         IsEnabled="{Binding IsCredentialFieldsEnabled}" Margin="{StaticResource FormFieldSpacing}" />
 
@@ -157,7 +157,7 @@
                     </StackPanel>
 
                     <TextBlock Text="Domain" Style="{StaticResource FieldLabelStyle}" />
-                    <ui:TextBox Text="{Binding Domain}"
+                    <ui:TextBox Text="{Binding Domain, UpdateSourceTrigger=PropertyChanged}"
                         PlaceholderText="domain (optional)"
                         IsEnabled="{Binding IsCredentialFieldsEnabled}" />
                 </StackPanel>
@@ -174,9 +174,9 @@
                         <ColumnDefinition Width="8" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <ui:TextBox Grid.Column="0" Text="{Binding DisplayWidth}"
+                    <ui:TextBox Grid.Column="0" Text="{Binding DisplayWidth, UpdateSourceTrigger=PropertyChanged}"
                         PlaceholderText="Auto" />
-                    <ui:TextBox Grid.Column="2" Text="{Binding DisplayHeight}"
+                    <ui:TextBox Grid.Column="2" Text="{Binding DisplayHeight, UpdateSourceTrigger=PropertyChanged}"
                         PlaceholderText="Auto" />
                 </Grid>
                 <TextBlock Text="Width and height in pixels. Leave both empty to fit the window."
@@ -216,7 +216,7 @@
 
         <!-- Tab 5: Notes -->
         <TabItem Header="Notes">
-            <ui:TextBox Text="{Binding Notes}" AcceptsReturn="True"
+            <ui:TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
                 TextWrapping="Wrap" MinHeight="320" Margin="{StaticResource DialogContentMargin}"
                 VerticalScrollBarVisibility="Auto"
                 PlaceholderText="Add notes about this connection…" />
