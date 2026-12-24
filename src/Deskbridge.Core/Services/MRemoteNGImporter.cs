@@ -36,8 +36,13 @@ public class MRemoteNGImporter : IConnectionImporter
                 "The selected file is not a valid mRemoteNG configuration file.");
         }
 
-        // Detect encrypted files (case-sensitive "True" per mRemoteNG convention)
-        if (root.Attribute("FullFileEncryption")?.Value == "True")
+        if (root.Name.LocalName != "Connections")
+        {
+            throw new ImportException(
+                "This is not an mRemoteNG connections file. mRemoteNG keeps its connections in confCons.xml.");
+        }
+
+        if (IsTrue(root, "FullFileEncryption"))
         {
             throw new ImportException(
                 "This file appears to be encrypted. Please export an unencrypted version from mRemoteNG (File > Export).");
@@ -55,6 +60,9 @@ public class MRemoteNGImporter : IConnectionImporter
             nodes.Add(node);
         }
 
+        if (totalConnections == 0 && totalFolders == 0)
+            throw new ImportException("There are no connections in this file.");
+
         var result = new ImportResult(nodes, totalConnections, totalFolders);
         return Task.FromResult(result);
     }
@@ -71,14 +79,17 @@ public class MRemoteNGImporter : IConnectionImporter
         else
             totalConnections++;
 
-        var protocol = MapProtocol(el.Attribute("Protocol")?.Value);
-        var port = int.TryParse(el.Attribute("Port")?.Value, out var p) ? p : 3389;
+        var protocolName = NullIfEmpty(el.Attribute("Protocol")?.Value);
+        var protocol = MapProtocol(protocolName);
+        var port = int.TryParse(el.Attribute("Port")?.Value, out var p) && p is >= 1 and <= 65535 ? p : 3389;
 
+        var hostname = NullIfEmpty(el.Attribute("Hostname")?.Value?.Trim());
         var name = SanitizeName(el.Attribute("Name")?.Value ?? string.Empty);
-        var hostname = NullIfEmpty(el.Attribute("Hostname")?.Value);
+        if (string.IsNullOrWhiteSpace(name)) name = hostname ?? "(no name)";
         var username = NullIfEmpty(el.Attribute("Username")?.Value);
         var domain = NullIfEmpty(el.Attribute("Domain")?.Value);
-        var description = NullIfEmpty(el.Attribute("Description")?.Value);
+        // mRemoteNG itself writes "Descr"
+        var description = NullIfEmpty((el.Attribute("Descr") ?? el.Attribute("Description"))?.Value);
 
         // Password attribute is EXPLICITLY SKIPPED -- never read, stored, or logged (MIG-03).
         // Inheritance attribute is also ignored: group-level credentials are not migrated,
@@ -93,15 +104,29 @@ public class MRemoteNGImporter : IConnectionImporter
         return new ImportedNode(
             name, nodeType, hostname, port,
             username, domain, protocol, description,
-            children);
+            children,
+            protocolName,
+            MapAuthenticationLevel(el.Attribute("RDPAuthenticationLevel")?.Value),
+            el.Attribute("UseCredSsp") is null || IsTrue(el, "UseCredSsp"));
     }
 
-    private static Protocol MapProtocol(string? value) => value switch
+    private static bool IsTrue(XElement el, string attribute) =>
+        bool.TryParse(el.Attribute(attribute)?.Value, out var value) && value;
+
+    private static Protocol MapProtocol(string? value) => value?.ToUpperInvariant() switch
     {
-        "RDP" => Protocol.Rdp,
+        null or "RDP" => Protocol.Rdp,
         "SSH2" or "SSH1" => Protocol.Ssh,
         "VNC" => Protocol.Vnc,
-        _ => Protocol.Rdp
+        _ => Protocol.Other
+    };
+
+    /// <summary>What the person chose in mRemoteNG for servers that cannot be verified.</summary>
+    private static uint MapAuthenticationLevel(string? value) => value switch
+    {
+        "NoAuth" => 0,
+        "AuthRequired" => 1,
+        _ => 2
     };
 
     /// <summary>

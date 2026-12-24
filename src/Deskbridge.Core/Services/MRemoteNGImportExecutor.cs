@@ -8,11 +8,8 @@ namespace Deskbridge.Core.Services;
 /// service used by the import wizard VM. Pure logic — no DI dependencies, no
 /// IConnectionStore (the VM owns the SaveBatch call per D-02).
 ///
-/// Semantics ported verbatim from <c>ImportWizardViewModel.cs:300-361</c>
-/// (Phase 7) — the four-branch dedup logic (Skip / Rename / Overwrite /
-/// auto-rename) is preserved exactly. The structural change is failure
-/// collection (per-row try/catch -> <see cref="FailedImport"/>) and progress
-/// reporting via <see cref="IProgress{T}"/>.
+/// A row that cannot be imported is collected as a <see cref="FailedImport"/> and the rest goes on.
+/// Progress is reported per row.
 /// </summary>
 public class MRemoteNGImportExecutor : IImportExecutor
 {
@@ -24,13 +21,13 @@ public class MRemoteNGImportExecutor : IImportExecutor
         // D-06: CT is honored at loop entry only.
         ct.ThrowIfCancellationRequested();
 
-        // Build dedup index from existing connections (case-insensitive hostname
-        // match — preserves VM:273 semantics).
-        var existingHostnames = new HashSet<string>(
-            request.ExistingConnections
-                .Where(c => !string.IsNullOrEmpty(c.Hostname))
-                .Select(c => c.Hostname!),
-            StringComparer.OrdinalIgnoreCase);
+        // Two entries for one server on the same port, say one per user, are both kept when they
+        // are in the file. A duplicate is one that was in the list before the import. When
+        // replacing, each is replaced once, by the entry with the same name if there is one.
+        var existing = request.ExistingConnections
+            .Where(c => !string.IsNullOrEmpty(c.Hostname))
+            .ToLookup(c => Address(c.Hostname, c.Port), StringComparer.OrdinalIgnoreCase);
+        var replaced = new HashSet<Guid>();
 
         var connectionsToSave = new List<ConnectionModel>();
         var groupsToSave = new List<ConnectionGroup>();
@@ -46,6 +43,14 @@ public class MRemoteNGImportExecutor : IImportExecutor
             groupMap,
             request.ExistingGroups,
             groupsToSave);
+
+        var lastInGroup = request.ExistingConnections.Select(c => (Group: c.GroupId, c.SortOrder))
+            .Concat(request.ExistingGroups.Select(g => (Group: g.ParentGroupId, g.SortOrder)))
+            .GroupBy(i => i.Group ?? Guid.Empty, i => i.SortOrder)
+            .Where(g => g.Max() > 0)
+            .ToDictionary(g => g.Key, g => g.Max());
+        foreach (var group in groupsToSave) group.SortOrder = SortOrderFor(group.ParentGroupId);
+        var skippedFrom = new List<Guid?>();
 
         int imported = 0, skipped = 0, renamed = 0;
         int processed = 0;
@@ -71,75 +76,36 @@ public class MRemoteNGImportExecutor : IImportExecutor
                 if (node.Name is null)
                     throw new ArgumentException("Imported node has null Name attribute");
 
-                var hostname = node.Hostname;
+                if (string.IsNullOrWhiteSpace(node.Hostname))
+                    throw new ArgumentException("It has no hostname");
 
-                // Look up the user's per-hostname resolution (if any).
-                DuplicateResolution? resolution = null;
-                bool isDuplicate = !string.IsNullOrEmpty(hostname)
-                                   && existingHostnames.Contains(hostname);
-                if (isDuplicate)
+                var duplicates = existing[Address(node.Hostname, node.Port)].ToList();
+                if (duplicates.Count > 0 && request.Duplicates == DuplicateAction.Skip)
                 {
-                    resolution = request.Resolutions.FirstOrDefault(r =>
-                        string.Equals(r.Hostname, hostname, StringComparison.OrdinalIgnoreCase));
+                    skipped++;
+                    skippedFrom.Add(groupId);
+                    continue;
                 }
 
-                if (isDuplicate)
+                var old = request.Duplicates != DuplicateAction.Overwrite ? null
+                    : duplicates.Where(d => !replaced.Contains(d.Id)).OrderByDescending(d => d.Name == node.Name).FirstOrDefault();
+                if (old is not null)
                 {
-                    if (resolution is { Action: DuplicateAction.Skip })
-                    {
-                        skipped++;
-                    }
-                    else if (resolution is { Action: DuplicateAction.Rename })
-                    {
-                        // Append suffix to avoid conflict (VM:313-322).
-                        var conn = CreateConnectionModel(node, groupId);
-                        conn.Name = $"{conn.Name} (imported)";
-                        connectionsToSave.Add(conn);
-                        if (!string.IsNullOrEmpty(conn.Hostname))
-                            existingHostnames.Add(conn.Hostname);
-                        imported++;
-                        renamed++;
-                    }
-                    else if (resolution is { Action: DuplicateAction.Overwrite })
-                    {
-                        // Find and update existing in place (VM:325-343).
-                        var existing = request.ExistingConnections.FirstOrDefault(c =>
-                            string.Equals(c.Hostname, hostname, StringComparison.OrdinalIgnoreCase));
-                        if (existing is not null)
-                        {
-                            existing.Name = node.Name;
-                            existing.Port = node.Port;
-                            existing.Username = node.Username;
-                            existing.Domain = node.Domain;
-                            existing.Protocol = node.Protocol;
-                            existing.GroupId = groupId;
-                            existing.UpdatedAt = DateTime.UtcNow;
-                            connectionsToSave.Add(existing);
-                            imported++;
-                        }
-                    }
-                    else
-                    {
-                        // Auto-rename branch when no explicit resolution
-                        // (VM:346-352).
-                        var autoConn = CreateConnectionModel(node, groupId);
-                        autoConn.Name = $"{autoConn.Name} (imported)";
-                        connectionsToSave.Add(autoConn);
-                        if (!string.IsNullOrEmpty(autoConn.Hostname))
-                            existingHostnames.Add(autoConn.Hostname);
-                        imported++;
-                        renamed++;
-                    }
+                    replaced.Add(old.Id);
+                    connectionsToSave.Add(Replace(old, node, groupId));
                 }
                 else
                 {
-                    // Straight import — no duplicate (VM:356-360).
-                    var newConn = CreateConnectionModel(node, groupId);
-                    connectionsToSave.Add(newConn);
-                    if (!string.IsNullOrEmpty(newConn.Hostname))
-                        existingHostnames.Add(newConn.Hostname);
-                    imported++;
+                    var added = CreateConnectionModel(node, groupId);
+                    added.SortOrder = SortOrderFor(groupId);
+                    if (duplicates.Count > 0 && request.Duplicates == DuplicateAction.Rename)
+                    {
+                        added.Name = $"{added.Name} (imported)";
+                        renamed++;
+                    }
+                    connectionsToSave.Add(added);
                 }
+                imported++;
             }
             catch (Exception ex)
             {
@@ -160,6 +126,11 @@ public class MRemoteNGImportExecutor : IImportExecutor
             }
         }
 
+        // No new folder just because of connections that were skipped.
+        var needed = WithParents(connectionsToSave.Select(c => c.GroupId), groupsToSave);
+        var unused = WithParents(skippedFrom, groupsToSave);
+        groupsToSave.RemoveAll(g => unused.Contains(g.Id) && !needed.Contains(g.Id));
+
         return Task.FromResult(new ImportPrepareResult(
             ConnectionsToSave: connectionsToSave,
             GroupsToSave: groupsToSave,
@@ -167,6 +138,44 @@ public class MRemoteNGImportExecutor : IImportExecutor
             ImportedCount: imported,
             SkippedCount: skipped,
             RenamedCount: renamed));
+
+        // After the items of a group that was arranged by hand; otherwise 0, which sorts by name.
+        int SortOrderFor(Guid? groupId)
+        {
+            var key = groupId ?? Guid.Empty;
+            if (!lastInGroup.TryGetValue(key, out var last)) return 0;
+            return lastInGroup[key] = last + 10;
+        }
+    }
+
+    private static HashSet<Guid> WithParents(IEnumerable<Guid?> groupIds, List<ConnectionGroup> groups)
+    {
+        var parents = groups.ToDictionary(g => g.Id, g => g.ParentGroupId);
+        var result = new HashSet<Guid>();
+        foreach (var groupId in groupIds)
+        {
+            for (var id = groupId; id is { } g && result.Add(g); id = parents.GetValueOrDefault(g)) { }
+        }
+        return result;
+    }
+
+    private static string Address(string hostname, int port) => $"{hostname}:{port}";
+
+    /// <summary>The connection in the list with the details from the file. A copy, because the
+    /// original belongs to the store and saving can still fail. How it signs in, tags and display
+    /// settings are Deskbridge's own and stay.</summary>
+    private static ConnectionModel Replace(ConnectionModel old, ImportedNode node, Guid? groupId)
+    {
+        var result = old.Clone();
+        result.Name = node.Name;
+        result.Username = node.Username ?? old.Username;
+        result.Domain = node.Domain ?? old.Domain;
+        result.Notes = node.Description ?? old.Notes;
+        result.AuthenticationLevel = node.AuthenticationLevel;
+        result.EnableCredSspSupport = node.EnableCredSspSupport;
+        result.GroupId = groupId;
+        result.UpdatedAt = DateTime.UtcNow;
+        return result;
     }
 
     /// <summary>
@@ -186,9 +195,12 @@ public class MRemoteNGImportExecutor : IImportExecutor
             Username = node.Username,
             Domain = node.Domain,
             Protocol = node.Protocol,
+            Notes = node.Description,
+            AuthenticationLevel = node.AuthenticationLevel,
+            EnableCredSspSupport = node.EnableCredSspSupport,
             GroupId = groupId,
-            // MIG-03: passwords never imported. Default to Own — user fills via
-            // editor or quick properties.
+            // MIG-03: passwords never imported. With Own and nothing saved, the first
+            // connect asks for the password and offers to remember it.
             CredentialMode = CredentialMode.Own,
             CreatedAt = now,
             UpdatedAt = now,

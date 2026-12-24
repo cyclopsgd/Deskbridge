@@ -87,7 +87,7 @@ public sealed class MRemoteNGImportPathologicalTests
             result.RootNodes,
             Array.Empty<ConnectionModel>(),
             Array.Empty<ConnectionGroup>(),
-            Array.Empty<DuplicateResolution>());
+            DuplicateAction.Skip);
         var executorResult = await executor.PrepareAsync(request, progress: null, ct: Ct);
 
         executorResult.ConnectionsToSave.Should().HaveCount(100);
@@ -110,7 +110,7 @@ public sealed class MRemoteNGImportPathologicalTests
             result.RootNodes,
             Array.Empty<ConnectionModel>(),
             Array.Empty<ConnectionGroup>(),
-            Array.Empty<DuplicateResolution>());
+            DuplicateAction.Skip);
         var executorResult = await executor.PrepareAsync(request, progress: null, ct: Ct);
 
         executorResult.ConnectionsToSave.Should().BeEmpty();

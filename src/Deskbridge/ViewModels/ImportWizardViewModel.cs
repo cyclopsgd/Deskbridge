@@ -76,12 +76,15 @@ public partial class ImportWizardViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(CanGoNext))]
     [NotifyPropertyChangedFor(nameof(CanGoBack))]
     [NotifyPropertyChangedFor(nameof(PrimaryButtonText))]
-    [NotifyPropertyChangedFor(nameof(IsCloseButtonVisible))]
+    [NotifyPropertyChangedFor(nameof(IsPrimaryButtonVisible))]
+    [NotifyPropertyChangedFor(nameof(CloseButtonText))]
     [NotifyPropertyChangedFor(nameof(IsStep1))]
     [NotifyPropertyChangedFor(nameof(IsStep2))]
     [NotifyPropertyChangedFor(nameof(IsStep3))]
     [NotifyPropertyChangedFor(nameof(IsStep4))]
     public partial int CurrentStep { get; set; } = 1;
+
+    partial void OnCurrentStepChanged(int value) => ErrorMessage = null;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanGoNext))]
@@ -136,7 +139,39 @@ public partial class ImportWizardViewModel : ObservableObject
 
     public ObservableCollection<ImportTreeItemViewModel> PreviewItems { get; } = [];
 
-    public ObservableCollection<DuplicateItemViewModel> DuplicateItems { get; } = [];
+    /// <summary>What to do with connections that are already in the list.</summary>
+    [ObservableProperty]
+    public partial DuplicateAction Duplicates { get; set; } = DuplicateAction.Skip;
+
+    public IReadOnlyList<DuplicateChoice> DuplicateChoices { get; } =
+    [
+        new(DuplicateAction.Skip, "Leave mine as they are"),
+        new(DuplicateAction.Overwrite, "Replace mine with the file's"),
+        new(DuplicateAction.Rename, "Add them as extra copies"),
+    ];
+
+    /// <summary>How many connections in the file have the hostname and port of one in the list.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDuplicates))]
+    [NotifyPropertyChangedFor(nameof(DuplicateText))]
+    public partial int DuplicateCount { get; set; }
+
+    public bool HasDuplicates => DuplicateCount > 0;
+
+    public string DuplicateText => DuplicateCount == 1
+        ? "1 connection is already in your list."
+        : $"{DuplicateCount} connections are already in your list.";
+
+    /// <summary>How many entries in the file Deskbridge has no way to open.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUnsupported))]
+    [NotifyPropertyChangedFor(nameof(UnsupportedText))]
+    public partial int UnsupportedCount { get; set; }
+
+    public bool HasUnsupported => UnsupportedCount > 0;
+
+    public string UnsupportedText =>
+        $"{UnsupportedCount} cannot be imported: Deskbridge opens RDP connections only.";
 
     /// <summary>
     /// Phase 22 (D-15): per-row import failures bulk-loaded from the executor.
@@ -163,7 +198,10 @@ public partial class ImportWizardViewModel : ObservableObject
         _ => "Done",
     };
 
-    public bool IsCloseButtonVisible => CurrentStep < 4;
+    /// <summary>On the last step there is only one thing left to do, so one button.</summary>
+    public bool IsPrimaryButtonVisible => CurrentStep < 4;
+
+    public string CloseButtonText => CurrentStep < 4 ? "Cancel" : "Done";
 
     public bool IsStep1 => CurrentStep == 1;
     public bool IsStep2 => CurrentStep == 2;
@@ -206,7 +244,17 @@ public partial class ImportWizardViewModel : ObservableObject
     [RelayCommand]
     private async Task NextStepAsync()
     {
-        if (!CanGoNext || IsProcessing) return;
+        if (IsProcessing) return;
+        if (!CanGoNext)
+        {
+            ErrorMessage = CurrentStep switch
+            {
+                2 => "Choose a file first.",
+                3 => "Tick at least one connection.",
+                _ => null,
+            };
+            return;
+        }
 
         switch (CurrentStep)
         {
@@ -332,12 +380,22 @@ public partial class ImportWizardViewModel : ObservableObject
         {
             PreviewItems.Add(BuildTreeItem(node));
         }
+
+        var inFile = Connections(PreviewItems).ToList();
+        var inList = _store.GetAll().Select(c => (c.Hostname?.ToUpperInvariant(), c.Port)).ToHashSet();
+        UnsupportedCount = inFile.Count(c => !c.IsSupported);
+        DuplicateCount = inFile.Count(c =>
+            c.IsSupported && c.Hostname is { } host && inList.Contains((host.ToUpperInvariant(), c.Port)));
+
+        static IEnumerable<ImportTreeItemViewModel> Connections(IEnumerable<ImportTreeItemViewModel> items) =>
+            items.SelectMany(i => i.Type == ImportNodeType.Container ? Connections(i.Children) : [i]);
     }
 
     private static ImportTreeItemViewModel BuildTreeItem(ImportedNode node)
     {
         var item = new ImportTreeItemViewModel
         {
+            Source = node,
             Name = node.Name,
             Type = node.Type,
             Protocol = node.Protocol,
@@ -349,8 +407,9 @@ public partial class ImportWizardViewModel : ObservableObject
         };
         foreach (var child in node.Children)
         {
-            item.Children.Add(BuildTreeItem(child));
+            item.Add(BuildTreeItem(child));
         }
+        if (!item.IsSupported) item.IsChecked = false;
         return item;
     }
 
@@ -384,14 +443,11 @@ public partial class ImportWizardViewModel : ObservableObject
             var checkedNodes = ToImportedNodes(PreviewItems);
             var existingConns = _store.GetAll();
             var existingGroups = _store.GetGroups();
-            var resolutions = DuplicateItems
-                .Select(d => new DuplicateResolution(d.Hostname, d.Action))
-                .ToList();
             var request = new ImportRequest(
                 checkedNodes,
                 existingConns,
                 existingGroups,
-                resolutions);
+                Duplicates);
 
             // 2. Set denominator + flip write flag BEFORE Task.Run
             TotalToImport = CountConnections(checkedNodes);
@@ -447,7 +503,7 @@ public partial class ImportWizardViewModel : ObservableObject
                 Type: AuditAction.ConnectionsImported.ToString(),
                 ConnectionId: null,
                 User: Environment.UserName,
-                Outcome: $"success: {ImportedCount} imported, {SkippedCount} skipped, {RenamedCount} renamed, {FailedCount} failed"));
+                Outcome: "success"));
 
             CurrentStep = 4;
         }
@@ -490,8 +546,12 @@ public partial class ImportWizardViewModel : ObservableObject
         var list = new List<ImportedNode>();
         foreach (var item in items)
         {
-            if (!item.IsChecked) continue;
             var children = ToImportedNodes(item.Children);
+            // A folder comes along when something in it does, or when it is empty in the file too.
+            var wanted = item.Type == ImportNodeType.Container
+                ? children.Count > 0 || (item.Children.Count == 0 && item.IsChecked == true)
+                : item.IsChecked == true && item.IsSupported;
+            if (!wanted) continue;
             list.Add(new ImportedNode(
                 item.Name,
                 item.Type,
@@ -500,8 +560,11 @@ public partial class ImportWizardViewModel : ObservableObject
                 item.Username,
                 item.Domain,
                 item.Protocol,
-                Description: null,
-                Children: children));
+                item.Source.Description,
+                children,
+                item.Source.ProtocolName,
+                item.Source.AuthenticationLevel,
+                item.Source.EnableCredSspSupport));
         }
         return list;
     }
@@ -510,38 +573,32 @@ public partial class ImportWizardViewModel : ObservableObject
 
     private static bool HasCheckedItem(ImportTreeItemViewModel item)
     {
-        if (item.IsChecked && item.Type == ImportNodeType.Connection) return true;
+        if (item.IsChecked == true && item is { Type: ImportNodeType.Connection, IsSupported: true }) return true;
         return item.Children.Any(HasCheckedItem);
     }
 }
 
-// ---------------------------------------------------------------- duplicate handling
-//
-// Phase 22 Plan 22-02: the view-tier `enum DuplicateAction` was removed —
-// `DuplicateItemViewModel.Action` now binds directly to the Core enum at
-// `Deskbridge.Core.Models.DuplicateAction`. Single source of truth.
-
-public partial class DuplicateItemViewModel : ObservableObject
-{
-    [ObservableProperty]
-    public partial string Hostname { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial string Name { get; set; } = string.Empty;
-
-    [ObservableProperty]
-    public partial DuplicateAction Action { get; set; } = DuplicateAction.Rename;
-}
+public sealed record DuplicateChoice(DuplicateAction Action, string DisplayName);
 
 // ---------------------------------------------------------------- tree item
 
+/// <summary>
+/// A row of the preview. Ticking a folder ticks what is in it. Ticking something in it changes the
+/// folder's own tick, which is half set (null) when only a part is ticked.
+/// </summary>
 public partial class ImportTreeItemViewModel : ObservableObject
 {
+    private ImportTreeItemViewModel? _parent;
+    private bool _updating;
+
     [ObservableProperty]
-    public partial bool IsChecked { get; set; } = true;
+    public partial bool? IsChecked { get; set; } = true;
 
     [ObservableProperty]
     public partial string Name { get; set; } = string.Empty;
+
+    /// <summary>The entry as it was read from the file.</summary>
+    public required ImportedNode Source { get; init; }
 
     public ImportNodeType Type { get; init; }
     public Protocol Protocol { get; init; }
@@ -550,26 +607,42 @@ public partial class ImportTreeItemViewModel : ObservableObject
     public string? Domain { get; init; }
     public int Port { get; init; } = 3389;
 
-    public bool IsSupported => Protocol == Protocol.Rdp || Type == ImportNodeType.Container;
+    public bool IsSupported => Type == ImportNodeType.Container
+        ? Children.Count == 0 || Children.Any(c => c.IsSupported)
+        : Protocol == Protocol.Rdp;
+
+    /// <summary>The hostname, or why this entry cannot be imported.</summary>
+    public string Detail => Type == ImportNodeType.Container ? string.Empty
+        : IsSupported ? Hostname ?? string.Empty
+        : $"{Source.ProtocolName ?? Protocol.ToString()} is not supported";
+
     public ObservableCollection<ImportTreeItemViewModel> Children { get; } = [];
 
-    /// <summary>
-    /// Cascade check/uncheck to all children when a folder is toggled.
-    /// </summary>
-    partial void OnIsCheckedChanged(bool value)
+    public void Add(ImportTreeItemViewModel child)
     {
-        if (Type != ImportNodeType.Container) return;
-        foreach (var child in Children)
-        {
-            child.IsChecked = value;
-        }
+        child._parent = this;
+        Children.Add(child);
+        FollowChildren();
     }
-}
 
-// ---------------------------------------------------------------- extensions
+    partial void OnIsCheckedChanged(bool? value)
+    {
+        if (!_updating && value is { } ticked)
+        {
+            _updating = true;
+            foreach (var child in Children) child.IsChecked = ticked && child.IsSupported;
+            _updating = false;
+            FollowChildren();
+        }
+        _parent?.FollowChildren();
+    }
 
-internal static class ImportProtocolExtensions
-{
-    public static bool IsSupported(this Protocol protocol) => protocol == Protocol.Rdp;
-    public static Protocol ToProtocol(this Protocol protocol) => protocol;
+    private void FollowChildren()
+    {
+        if (_updating || !Children.Any(c => c.IsSupported)) return;
+        var ticks = Children.Where(c => c.IsSupported).Select(c => c.IsChecked).Distinct().ToList();
+        _updating = true;
+        IsChecked = ticks.Count == 1 ? ticks[0] : null;
+        _updating = false;
+    }
 }

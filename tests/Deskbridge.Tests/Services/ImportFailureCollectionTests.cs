@@ -7,7 +7,7 @@ namespace Deskbridge.Tests.Services;
 /// Phase 22 Plan 22-01 (D-13/D-14/D-15): RED-phase tests for the new domain
 /// records added to <c>ImportModels.cs</c>. These tests assert the shape of
 /// <see cref="FailedImport"/>, <see cref="ImportFailureType"/>,
-/// <see cref="ImportPrepareResult"/>, and <see cref="DuplicateResolution"/>
+/// and <see cref="ImportPrepareResult"/>
 /// before the types exist (Task 2 lands the type declarations).
 /// </summary>
 [Trait("Category", "ImportFailureCollection")]
@@ -104,26 +104,5 @@ public sealed class ImportFailureCollectionTests
         // Failures.Count NOT folded into the counters.
         (result.ImportedCount + result.SkippedCount + result.RenamedCount)
             .Should().Be(12);
-    }
-
-    [Fact]
-    public void DuplicateResolution_PositionalProperties_Bind()
-    {
-        var resolution = new DuplicateResolution(
-            Hostname: "web01.prod.local",
-            Action: DuplicateAction.Skip);
-
-        resolution.Hostname.Should().Be("web01.prod.local");
-        resolution.Action.Should().Be(DuplicateAction.Skip);
-    }
-
-    [Theory]
-    [InlineData(DuplicateAction.Skip)]
-    [InlineData(DuplicateAction.Overwrite)]
-    [InlineData(DuplicateAction.Rename)]
-    public void DuplicateResolution_AllActions_RoundTrip(DuplicateAction action)
-    {
-        var resolution = new DuplicateResolution("host", action);
-        resolution.Action.Should().Be(action);
     }
 }

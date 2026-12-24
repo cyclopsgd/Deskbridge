@@ -115,19 +115,18 @@ public partial class ImportWizardDialog : ContentDialog
     {
         if (button == ContentDialogButton.Primary)
         {
-            if (_viewModel.CurrentStep == 4)
-            {
-                // Done -- close the dialog
-                base.OnButtonClick(button);
-                return;
-            }
-
             // IMP-02: prevent double-click while processing
             if (_viewModel.IsProcessing) return;
 
-            // Advance the wizard step
+            // Advance the wizard step. When it can't, the view model says what is missing.
             _ = _viewModel.NextStepCommand.ExecuteAsync(null);
             return; // Don't close the dialog
+        }
+
+        if (button == ContentDialogButton.Secondary)
+        {
+            if (!_viewModel.IsProcessing) _viewModel.PreviousStepCommand.Execute(null);
+            return;
         }
 
         // Close/Cancel button
