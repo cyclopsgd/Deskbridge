@@ -44,5 +44,7 @@ public sealed class WindowPlacementTests
         var small = new Rect(0, 0, 1280, 680);
         var placed = WindowPlacement.Fit(WindowStateRecord.Default, Minimum, small, small);
         small.Contains(placed).Should().BeTrue();
+        placed.Width.Should().BeLessThan(small.Width * 0.95, "it has to look like a window that can be moved");
+        placed.Height.Should().BeLessThan(small.Height * 0.95);
     }
 }

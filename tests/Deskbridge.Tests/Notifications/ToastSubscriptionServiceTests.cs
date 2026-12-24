@@ -176,6 +176,31 @@ public sealed class ToastSubscriptionServiceTests
         });
     }
 
+    [Theory]
+    [InlineData("back")]
+    [InlineData("closed")]
+    [InlineData("gave up")]
+    public void TheReconnectingToast_GoesWhenTheReconnectingEnds(string how)
+    {
+        _ = _fixture;
+        StaRunner.Run(() =>
+        {
+            var bus = new Deskbridge.Core.Services.EventBus();
+            var stack = new ToastStackViewModel();
+            _ = new ToastSubscriptionService(bus, stack, Substitute.For<ITabHostManager>());
+            var connection = new ConnectionModel { Hostname = "srv04" };
+            bus.Publish(new ReconnectingEvent(connection, 1, TimeSpan.Zero));
+            bus.Publish(new ReconnectingEvent(connection, 2, TimeSpan.Zero));
+            stack.Items.Should().ContainSingle(t => t.Title == "Reconnecting");
+
+            if (how == "back") bus.Publish(new ConnectionEstablishedEvent(connection, Substitute.For<IProtocolHost>()));
+            else if (how == "closed") bus.Publish(new TabClosedEvent(connection.Id));
+            else bus.Publish(new TabStateChangedEvent(connection.Id, TabState.Error));
+
+            stack.Items.Should().NotContain(t => t.Title == "Reconnecting");
+        });
+    }
+
     // ------------------------------------------------------------------
     // Test 6 — ConnectionFailedEvent → Danger sticky "Connection failed"
     // ------------------------------------------------------------------

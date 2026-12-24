@@ -14,17 +14,15 @@ public sealed class AtomicFileTests : IDisposable
     public void Dispose() => _folder.Dispose();
 
     [Fact]
-    public async Task AFileInUseForAMoment_IsStillWritten()
+    public void AFileInUseForAMoment_IsStillWritten()
     {
         AtomicFile.Write(FilePath, "old", Encoding.UTF8);
         var reader = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
 
-        var write = Task.Run(() => AtomicFile.Write(FilePath, "new", Encoding.UTF8), TestContext.Current.CancellationToken);
-        while (!File.Exists(FilePath + ".tmp")) await Task.Delay(5, TestContext.Current.CancellationToken);
-        await Task.Delay(50, TestContext.Current.CancellationToken);  // time to run into the open file
-        await reader.DisposeAsync();
-        await write;
+        var waits = 0;
+        AtomicFile.Write(FilePath, "new", Encoding.UTF8, wait: () => { if (++waits == 3) reader.Dispose(); });
 
+        waits.Should().Be(3);
         File.ReadAllText(FilePath).Should().Be("new");
         File.Exists(FilePath + ".tmp").Should().BeFalse();
     }
@@ -35,7 +33,7 @@ public sealed class AtomicFileTests : IDisposable
         AtomicFile.Write(FilePath, "old", Encoding.UTF8);
         using (new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            var write = () => AtomicFile.Write(FilePath, "new", Encoding.UTF8);
+            var write = () => AtomicFile.Write(FilePath, "new", Encoding.UTF8, wait: () => { });
             write.Should().Throw<Exception>();
         }
         File.ReadAllText(FilePath).Should().Be("old");

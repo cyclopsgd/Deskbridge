@@ -9,7 +9,8 @@ internal static class AtomicFile
     private const int Tries = 10;
     private static readonly TimeSpan Wait = TimeSpan.FromMilliseconds(100);
 
-    public static void Write(string path, string text, Encoding encoding)
+    /// <param name="wait">Called between two tries. Tests use it instead of the clock.</param>
+    public static void Write(string path, string text, Encoding encoding, Action? wait = null)
     {
         var temporary = path + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -30,7 +31,8 @@ internal static class AtomicFile
             }
             catch (Exception ex) when (left > 0 && ex is IOException or UnauthorizedAccessException)
             {
-                Thread.Sleep(Wait);
+                if (wait is null) Thread.Sleep(Wait);
+                else wait();
             }
         }
     }

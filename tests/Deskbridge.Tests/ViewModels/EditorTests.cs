@@ -59,6 +59,71 @@ public sealed class EditorTests : IDisposable
     }
 
     [Fact]
+    public void OpeningAndSaving_ChangesNothing()
+    {
+        var group = new ConnectionGroup { Id = Guid.NewGuid(), Name = "Lab" };
+        _store.SaveGroup(group);
+        var connection = new ConnectionModel
+        {
+            Name = "Server", Hostname = "server", Port = 3390, Username = "bob", Domain = "LAB", GroupId = group.Id,
+            SortOrder = 30, Notes = "in rack 4", Tags = ["blue"], CredentialMode = CredentialMode.Own,
+            DisplaySettings = new DisplaySettings { Width = 1600, Height = 900, SmartSizing = false },
+            LastUsedAt = DateTime.UtcNow, EnableCredSspSupport = false, AuthenticationLevel = 0,
+        };
+        _store.Save(connection);
+        _credentials.StoreForConnection(connection, "bob", "LAB", "secret");
+        var before = Text();
+
+        var editor = Edit(connection);
+        editor.IsNewConnection.Should().BeFalse();
+        editor.Save().Should().BeTrue(editor.Error);
+
+        Text().Should().Be(before);
+        Login(connection)!.Password.Should().Be("secret");
+
+        string Text()
+        {
+            var saved = _store.GetById(connection.Id)!.Clone();
+            saved.UpdatedAt = default;
+            return System.Text.Json.JsonSerializer.Serialize(saved);
+        }
+    }
+
+    [Fact]
+    public void Group_OpeningAndSaving_ChangesNothing()
+    {
+        var parent = new ConnectionGroup { Id = Guid.NewGuid(), Name = "Parent" };
+        var group = new ConnectionGroup { Id = Guid.NewGuid(), Name = "Lab", ParentGroupId = parent.Id, SortOrder = 20 };
+        _store.SaveBatch([], [parent, group]);
+        _store.Save(new ConnectionModel { Name = "s", Hostname = "s", GroupId = group.Id });
+        _credentials.StoreForGroup(group.Id, "bob", "LAB", "secret");
+
+        var editor = EditGroup(group);
+        (editor.IsNewGroup, editor.LoginHint).Should().Be((false, "1 connection uses this login."));
+        editor.Save().Should().BeTrue(editor.Error);
+
+        editor.IsSaved.Should().BeTrue();
+        var saved = _store.GetGroups().Single(g => g.Id == group.Id);
+        (saved.Name, saved.ParentGroupId, saved.SortOrder).Should().Be(("Lab", parent.Id, 20));
+        var login = _credentials.GetForGroup(group.Id)!;
+        (login.UserName, login.Domain, login.Password).Should().Be(("bob", "LAB", "secret"));
+    }
+
+    [Fact]
+    public void Group_New_IsAddedToTheFile()
+    {
+        var other = new ConnectionGroup { Id = Guid.NewGuid(), Name = "Other" };
+        _store.SaveGroup(other);
+        var editor = EditGroup(null);
+        editor.IsNewGroup.Should().BeTrue();
+        (editor.Name, editor.ParentGroupId) = ("New", other.Id);
+
+        editor.Save().Should().BeTrue(editor.Error);
+
+        _store.GetGroups().Should().HaveCount(2).And.ContainSingle(g => g.Name == "New" && g.ParentGroupId == other.Id);
+    }
+
+    [Fact]
     public void OnlyTheUserNameChanged_KeepsThePassword()
     {
         var connection = Saved("secret");
@@ -234,9 +299,11 @@ public sealed class EditorTests : IDisposable
     {
         var a = new ConnectionGroup { Id = Guid.NewGuid(), Name = "a" };
         var b = new ConnectionGroup { Id = Guid.NewGuid(), Name = "b", ParentGroupId = a.Id };
+        var deeper = new ConnectionGroup { Id = Guid.NewGuid(), Name = "deeper", ParentGroupId = b.Id };
         var c = new ConnectionGroup { Id = Guid.NewGuid(), Name = "c" };
-        _store.SaveBatch([], [a, b, c]);
+        var inC = new ConnectionGroup { Id = Guid.NewGuid(), Name = "in c", ParentGroupId = c.Id };
+        _store.SaveBatch([], [a, b, deeper, c, inC]);
 
-        EditGroup(a).AvailableParentGroups.Select(g => g.Id).Should().BeEquivalentTo(new Guid?[] { null, c.Id });
+        EditGroup(a).AvailableParentGroups.Select(g => g.Id).Should().Equal(null, c.Id, inC.Id);
     }
 }
