@@ -67,9 +67,9 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
 
         public string? LastFailure { get; set; }
 
-        /// <summary>The automatic attempts so far. Goes on counting when the session comes back
-        /// and drops right away, or a server that throws everybody out is tried forever.</summary>
-        public int Attempts { get; set; }
+        /// <summary>How often in a row the session came back only to drop right away. The next
+        /// attempts go on from there, or a server that throws everybody out is tried forever.</summary>
+        public int QuickDrops { get; set; }
         public long RestoredAt { get; set; }
     }
 
@@ -391,16 +391,17 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         // the dead view itself, synchronously, before the deferred dispose below can run.
         DisposeAfterEventFrame(host);
 
+        var session = new ReconnectSession(model);
+        if (_restored.Remove(id, out var last) && Environment.TickCount64 - last.RestoredAt < StableAfter.TotalMilliseconds)
+            session.QuickDrops = last.QuickDrops + 1;
+
         if (_reconnects.Remove(id, out var previous))
         {
             // The session came back and dropped again before its old loop had wound down.
+            session.QuickDrops = previous.QuickDrops + 1;
             CancelSafely(previous);
             CloseOverlay(previous);
         }
-
-        var session = new ReconnectSession(model);
-        if (_restored.Remove(id, out var last) && Environment.TickCount64 - last.RestoredAt < StableAfter.TotalMilliseconds)
-            session.Attempts = last.Attempts;
         _reconnects[id] = session;
         ShowOverlay(session);
 
@@ -420,6 +421,10 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
         else if (!DisconnectReasonClassifier.ShouldAutoRetry(category))
         {
             AskUser(session, DisconnectReasonClassifier.ExplainToUser(category));
+        }
+        else if (session.QuickDrops >= RdpReconnectCoordinator.MaxAttempts)
+        {
+            AskUser(session, "The connection keeps dropping as soon as it is back.");
         }
         else
         {
@@ -444,14 +449,13 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
                 notifyAttempt: (attempt, delay) =>
                 {
                     if (!IsCurrent(session)) return Task.CompletedTask;
-                    session.Attempts = attempt;
                     ShowOverlay(session);
                     session.Overlay?.UpdateAttempt?.Invoke(attempt, delay);
                     _bus.Publish(new ReconnectingEvent(session.Model, attempt, delay));
                     return Task.CompletedTask;
                 },
                 loop.Token,
-                firstAttempt: session.Attempts + 1);
+                firstAttempt: session.QuickDrops + 1);
 
             Settle(session, restored);
         }
@@ -467,7 +471,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator, IDisposable
     private async Task RunManualReconnectAsync(ReconnectSession session)
     {
         session.Overlay?.SwitchToConnecting?.Invoke();
-        session.Attempts = 0;
+        session.QuickDrops = 0;
         PublishState(session, TabState.Reconnecting);
         Settle(session, await RunAttemptAsync(session, userRequested: true));
     }

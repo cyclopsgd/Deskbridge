@@ -26,7 +26,7 @@ public sealed class WindowsCredentialService : ICredentialService
         var target = BuildConnectionTarget(connection.Id);
         try
         {
-            return NormalizeCredential(CredentialManager.GetCredentials(target, CredentialType.Generic));
+            return Read(target, CredentialType.Generic);
         }
         catch (Exception ex)
         {
@@ -70,7 +70,7 @@ public sealed class WindowsCredentialService : ICredentialService
         var target = $"DESKBRIDGE/GROUP/{groupId}";
         try
         {
-            return NormalizeCredential(CredentialManager.GetCredentials(target, CredentialType.Generic));
+            return Read(target, CredentialType.Generic);
         }
         catch (Exception ex)
         {
@@ -156,13 +156,13 @@ public sealed class WindowsCredentialService : ICredentialService
             try
             {
                 var target = BuildConnectionTarget(connection.Id);
-                if (CredentialManager.GetCredentials(target, CredentialType.Generic) is not null)
+                if (Read(target, CredentialType.Generic) is not null)
                     continue;
 
                 // Try DomainPassword first (canonical for TERMSRV/*), then Generic (legacy).
                 var legacyTarget = BuildLegacyTarget(connection.Hostname);
-                var legacy = CredentialManager.GetCredentials(legacyTarget, CredentialType.Windows)
-                          ?? CredentialManager.GetCredentials(legacyTarget, CredentialType.Generic);
+                var legacy = Read(legacyTarget, CredentialType.Windows)
+                          ?? Read(legacyTarget, CredentialType.Generic);
                 if (legacy is null || string.IsNullOrEmpty(legacy.Password)) continue;
 
                 CredentialManager.SaveCredentials(target, legacy, CredentialType.Generic);
@@ -176,6 +176,16 @@ public sealed class WindowsCredentialService : ICredentialService
         }
         return copied;
     }
+
+    /// <summary>
+    /// Reads a login with its user name as it was saved. <c>CredentialManager.GetCredentials</c>
+    /// takes "bob@corp.example" apart into bob and corp.example, which is not the same account when
+    /// the part after the @ is not the name of a Windows domain.
+    /// </summary>
+    private static NetworkCredential? Read(string target, CredentialType type) =>
+        CredentialManager.GetICredential(target, type) is { } saved
+            ? NormalizeCredential(new NetworkCredential(saved.UserName, saved.CredentialBlob))
+            : null;
 
     /// <summary>
     /// Normalizes a <see cref="NetworkCredential"/> returned by Windows Credential Manager.

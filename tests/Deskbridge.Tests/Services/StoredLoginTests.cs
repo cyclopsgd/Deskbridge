@@ -73,6 +73,8 @@ public sealed class StoredLoginTests
     [InlineData("BOB", "corp", false)]
     [InlineData("bob", null, false)]
     [InlineData(@"CORP\bob", null, false)]
+    [InlineData(@"CORP\bob", "CORP", false)]
+    [InlineData(@"corp\bob", "CORP", false)]
     [InlineData(null, null, false)]
     public void RemoveIfForSomebodyElse_OnlyRemovesThePasswordOfAnotherAccount(string? user, string? domain, bool removed)
     {

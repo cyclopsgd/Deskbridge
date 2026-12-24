@@ -252,4 +252,26 @@ public class MRemoteNGImporterTests
     {
         _importer.FileFilter.Should().Be("mRemoteNG Config (*.xml)|*.xml");
     }
+
+    [Theory]
+    [InlineData(@"CORP\bob", "", "bob", "CORP")]
+    [InlineData(@"CORP\bob", "CORP", "bob", "CORP")]
+    [InlineData("bob", "CORP", "bob", "CORP")]
+    [InlineData("bob@corp.example", "", "bob@corp.example", null)]
+    [InlineData("", "", null, null)]
+    public async Task ADomainInTheUserName_IsTakenApart(string user, string domain, string? expectedUser, string? expectedDomain)
+    {
+        var xml = $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <mrng:Connections xmlns:mrng="http://mremoteng.org" Name="Connections" Export="false" EncryptionEngine="AES" BlockCipherMode="GCM" KdfIterations="1000" FullFileEncryption="false" Protected="x" ConfVersion="2.6">
+                <Node Name="s" Type="Connection" Hostname="s" Protocol="RDP" Port="3389" Username="{user}" Domain="{domain}" />
+            </mrng:Connections>
+            """;
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml));
+
+        var result = await new MRemoteNGImporter().ParseAsync(stream, TestContext.Current.CancellationToken);
+
+        var node = result.RootNodes.Single();
+        (node.Username, node.Domain).Should().Be((expectedUser, expectedDomain));
+    }
 }

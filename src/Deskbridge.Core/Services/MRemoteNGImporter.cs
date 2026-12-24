@@ -86,8 +86,8 @@ public class MRemoteNGImporter : IConnectionImporter
         var hostname = NullIfEmpty(el.Attribute("Hostname")?.Value?.Trim());
         var name = SanitizeName(el.Attribute("Name")?.Value ?? string.Empty);
         if (string.IsNullOrWhiteSpace(name)) name = hostname ?? "(no name)";
-        var username = NullIfEmpty(el.Attribute("Username")?.Value);
-        var domain = NullIfEmpty(el.Attribute("Domain")?.Value);
+        // "CORP\bob" in the user name alone is common. Everything else here has the two apart.
+        var (username, domain) = StoredLogin.Clean(el.Attribute("Username")?.Value, el.Attribute("Domain")?.Value);
         // mRemoteNG itself writes "Descr"
         var description = NullIfEmpty((el.Attribute("Descr") ?? el.Attribute("Description"))?.Value);
 
@@ -103,7 +103,7 @@ public class MRemoteNGImporter : IConnectionImporter
 
         return new ImportedNode(
             name, nodeType, hostname, port,
-            username, domain, protocol, description,
+            NullIfEmpty(username), NullIfEmpty(domain), protocol, description,
             children,
             protocolName,
             MapAuthenticationLevel(el.Attribute("RDPAuthenticationLevel")?.Value),

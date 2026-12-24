@@ -71,6 +71,26 @@ public sealed class WindowTests
         });
 
     [Fact]
+    public Task ClosingTheWindow_DoesNotSaveAHalfTypedPassword() => Ui.Run(
+        o => o.Connections.Add(new ConnectionModel { Name = "one", Hostname = "one.example", CredentialMode = CredentialMode.Own }),
+        async ui =>
+        {
+            var one = ui.Connection("one");
+            ui.Credentials.StoreForConnection(one, "bob", null, "secret");
+            await ui.MouseClick(ui.Row("one"));
+            ui.Tree.StartQuickPasswordChange();
+            await ui.Settle();
+            var box = ui.Field<Wpf.Ui.Controls.PasswordBox>("QuickPasswordBox");
+            Keyboard.Focus(box);
+            box.Password = "ne";
+
+            await ui.Window.Dispatcher.InvokeAsync(ui.Window.Close);
+            await Ui.Until(() => PresentationSource.FromVisual(ui.Window) is null, "the window to close");
+
+            ui.Credentials.GetForConnection(one)!.Password.Should().Be("secret");
+        });
+
+    [Fact]
     public Task ClosingTheWindow_SavesTheSettingBeingTypedIn() => Ui.Run(WithPassword, async ui =>
     {
         await ui.Unlock("right");
@@ -201,6 +221,81 @@ public sealed class WindowTests
             var fields = Ui.Find<Wpf.Ui.Controls.PasswordBox>(dialog).Where(f => f.IsVisible).ToList();
             foreach (var (field, value) in fields.Zip(values)) field.Password = value;
             await ui.Click("Change", dialog);
+        }
+    });
+
+    [Fact]
+    public Task TurningProtectionOff_NeedsThePassword() => Ui.Run(WithPassword, async ui =>
+    {
+        await ui.Unlock("right");
+
+        await TurnOff("wrong");
+        ui.Main.RequireMasterPassword.Should().BeTrue();
+        ui.Password.Value.Should().Be("right");
+
+        await TurnOff("right");
+        ui.Main.RequireMasterPassword.Should().BeFalse();
+        ui.Password.Value.Should().BeNull();
+        await Ui.Until(() => !ui.SettingsOnDisk().Security.RequireMasterPassword, "the setting to be saved");
+
+        async Task TurnOff(string password)
+        {
+            ui.Main.RequireMasterPassword = false;
+            var prompt = await ui.WaitForDialog<CredentialPromptDialog>();
+            Ui.Find<Wpf.Ui.Controls.PasswordBox>(prompt).Single(f => f.IsVisible).Password = password;
+            await ui.Click("Turn off");
+            await ui.WaitForNoDialog();
+            await ui.Settle();
+        }
+    });
+
+    [Fact]
+    public Task TheSessionLimitWarning_CanBeSwitchedOff() => Ui.Run(async ui =>
+    {
+        ui.Main.GdiWarningThreshold = 0;
+        ui.Main.ConfirmBeforeBulkOperations = false;
+
+        await Ui.Until(() => ui.SettingsOnDisk().BulkOperations is { GdiWarningThreshold: 0, ConfirmBeforeBulkOperations: false }, "the settings to be saved");
+    });
+
+    [Fact]
+    public Task APin_IsChosenRepeated_AndUnlocksWithTheLastDigit() => Ui.Run(o => o.RequirePassword = true, async ui =>
+    {
+        var screen = Ui.Find<LockScreenView>(ui.Window).Single();
+        ((LockOverlayViewModel)screen.DataContext).IsPinMode = true;
+        await ui.Settle();
+
+        await Enter("PinField", "123456");
+        await Enter("ConfirmPinField", "123457");
+        await ui.Press(Key.Enter, on: screen);
+        ui.IsLocked.Should().BeTrue();
+        Ui.TextIn(screen).Should().Contain("do not match");
+
+        await Enter("PinField", "123456");
+        await Enter("ConfirmPinField", "123456");
+        await ui.Press(Key.Enter, on: screen);
+        ui.IsLocked.Should().BeFalse();
+        (ui.Password.Value, ui.Password.Mode).Should().Be(("123456", "pin"));
+
+        await ui.Lock();
+        await Enter("PinField", "111111");
+        ui.IsLocked.Should().BeTrue();
+        await Enter("PinField", "123456");
+        ui.IsLocked.Should().BeFalse();
+
+        async Task Enter(string field, string digits)
+        {
+            var boxes = Ui.Find<TextBox>((DependencyObject)screen.FindName(field)).ToList();
+            boxes.Should().HaveCount(6);
+            foreach (var (box, digit) in boxes.Zip(digits))
+            {
+                box.RaiseEvent(new TextCompositionEventArgs(
+                    Keyboard.PrimaryDevice, new TextComposition(InputManager.Current, box, digit.ToString()))
+                {
+                    RoutedEvent = UIElement.PreviewTextInputEvent,
+                });
+            }
+            await ui.Settle();
         }
     });
 

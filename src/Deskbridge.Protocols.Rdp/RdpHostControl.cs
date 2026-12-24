@@ -31,6 +31,8 @@ public sealed class RdpHostControl : IProtocolHost, ISessionView
     private readonly ILogger<RdpHostControl> _logger;
     private WindowsFormsHost? _host;
     private AxMsRdpClient9NotSafeForScripting? _rdp;
+    /// <summary>The attempt that is signing in, until it has.</summary>
+    private ConnectionContext? _signingIn;
     private TaskCompletionSource<bool>? _loginTcs;
     private bool _disposed;
 
@@ -226,6 +228,13 @@ public sealed class RdpHostControl : IProtocolHost, ISessionView
                 context.ResolvedPassword = null;
             }
         }
+
+        if (context.PasswordToRemember is not null && !StopWindowsFromAsking())
+        {
+            // Then the password that works may not be the one to remember.
+            context.PasswordToRemember = null;
+        }
+        _signingIn = context;
 
         _logger.LogInformation(
             "Connecting to {Hostname}:{Port} as {Username}",
@@ -473,6 +482,7 @@ public sealed class RdpHostControl : IProtocolHost, ISessionView
         // Phase 16: gate dynamic resize calls — UpdateSessionDisplaySettings throws
         // E_FAIL before the session is fully established. [CITED: 16-RESEARCH Pitfall 4]
         _loginComplete = true;
+        _signingIn = null;
 
         // Swap OnDisconnected from "during connect" (fails _loginTcs) to "after connect"
         // (raises DisconnectedAfterConnect for Plan 04-03 reconnect coordinator).
@@ -540,6 +550,30 @@ public sealed class RdpHostControl : IProtocolHost, ISessionView
     {
         ErrorOccurred?.Invoke(this, $"LogonError: {e.lError}");
         _logger.LogWarning("OnLogonError: lError={LError}", e.lError);
+
+        // The server's own sign-in screen goes on asking, and what is typed there never gets here.
+        if (_signingIn is { } context && DisconnectReasonClassifier.IsLoginRefused(e.lError)) context.PasswordToRemember = null;
+    }
+
+    /// <summary>
+    /// Makes a refused password end the attempt. Otherwise Windows shows a password box of its own,
+    /// and the session starts with a password nobody can read back.
+    /// </summary>
+    private bool StopWindowsFromAsking()
+    {
+        try
+        {
+            if (_rdp!.GetOcx() is not IMsRdpClientNonScriptable5 control) return false;
+            control.AllowPromptingForCredentials = false;
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException)
+        {
+            _logger.LogWarning(
+                "Could not switch off Windows' own password prompt: {ExceptionType} HResult={HResult:X8}",
+                ex.GetType().Name, ex.HResult);
+            return false;
+        }
     }
 
     // --- Phase 16: viewport dimension injection + dynamic resize -------------

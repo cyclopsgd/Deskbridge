@@ -279,6 +279,23 @@ public sealed class MRemoteNGImportExecutorTests
         result.ConnectionsToSave.Should().ContainSingle(c => c.Username == "bob");
     }
 
+    [Theory]
+    [InlineData("bob")]
+    [InlineData("bob", "alice")]
+    [InlineData("alice", "bob")]
+    [InlineData(@"CORP\bob")]
+    public async Task PrepareAsync_Overwrite_OneNameWithTwoUsers_FindsTheRightOne(params string[] inFile)
+    {
+        var alice = new ConnectionModel { Name = "srv", Hostname = "srv", Username = "alice" };
+        var bob = new ConnectionModel { Name = "srv", Hostname = "srv", Username = "bob", Domain = "CORP" };
+        var nodes = inFile.Select(user => MakeConn("srv", "srv") with { Username = user }).ToList();
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(
+            Request(nodes, [alice, bob], duplicates: DuplicateAction.Overwrite), null, Ct);
+
+        result.ConnectionsToSave.Select(c => c.Id).Should().Equal(inFile.Select(user => user == "alice" ? alice.Id : bob.Id));
+    }
+
     [Fact]
     public async Task PrepareAsync_Overwrite_ARenamedEntryIsFoundByItsUser()
     {
@@ -310,14 +327,17 @@ public sealed class MRemoteNGImportExecutorTests
         };
         var bare = node with { Username = null, Description = null };
 
+        var lab = new ConnectionGroup { Name = "Lab" };
         async Task<ConnectionModel> Import(ImportedNode n) => (await new MRemoteNGImportExecutor().PrepareAsync(
-            Request([n], [old], duplicates: DuplicateAction.Overwrite), null, Ct)).ConnectionsToSave.Single();
+            Request([new("Lab", ImportNodeType.Container, null, 3389, null, null, Protocol.Rdp, null, [n])],
+                [old], [lab], duplicates: DuplicateAction.Overwrite), null, Ct)).ConnectionsToSave.Single();
         var (full, kept) = (await Import(node), await Import(bare));
 
         (full.Id, full.Name, full.Username, full.Notes).Should().Be((old.Id, "New", "alice", "In rack 4"));
         (full.AuthenticationLevel, full.EnableCredSspSupport).Should().Be((1u, false));
         (kept.Username, kept.Notes, kept.CredentialMode).Should().Be(("bob", "mine", CredentialMode.Own));
         kept.Tags.Should().Equal("blue");
+        full.GroupId.Should().Be(lab.Id);
         old.Name.Should().Be("Old");
     }
 

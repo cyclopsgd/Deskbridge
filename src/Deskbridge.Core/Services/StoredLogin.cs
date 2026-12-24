@@ -59,10 +59,17 @@ public static class StoredLogin
         if (connection.CredentialMode == CredentialMode.Prompt || string.IsNullOrWhiteSpace(connection.Username)) return;
         if (credentials.GetForConnection(connection) is not { UserName.Length: > 0 } saved) return;
         var (username, domain) = Clean(connection.Username, connection.Domain);
-        if (Same(saved.UserName, username) && (string.IsNullOrEmpty(domain) || string.IsNullOrEmpty(saved.Domain) || Same(saved.Domain, domain))) return;
+        if (IsSamePerson((saved.UserName, saved.Domain), (username, domain))) return;
         Remove(credentials, connection);
+    }
 
-        static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    /// <summary>The same user name, and no two different domains. Expects cleaned names.</summary>
+    internal static bool IsSamePerson((string? Username, string? Domain) a, (string? Username, string? Domain) b)
+    {
+        return Same(a.Username, b.Username)
+            && (string.IsNullOrEmpty(a.Domain) || string.IsNullOrEmpty(b.Domain) || Same(a.Domain, b.Domain));
+
+        static bool Same(string? x, string? y) => string.Equals(x ?? "", y ?? "", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Removes the saved password. Throws when it is still there afterwards.</summary>
@@ -81,7 +88,8 @@ public static class StoredLogin
     {
         username = username?.Trim();
         domain = domain?.Trim().TrimEnd('\\');
-        if (string.IsNullOrEmpty(domain) && username?.IndexOf('\\') is > 0 and var i)
+        if (username?.IndexOf('\\') is > 0 and var i
+            && (string.IsNullOrEmpty(domain) || string.Equals(domain, username[..i], StringComparison.OrdinalIgnoreCase)))
         {
             domain = username[..i];
             username = username[(i + 1)..];

@@ -837,13 +837,14 @@ public partial class MainWindow : FluentWindow, ILockScreen
 
     /// <summary>
     /// Fields outside dialogs save when the person leaves them. Closing the window is leaving too,
-    /// but WPF does not tell the field.
+    /// but WPF does not tell the field. A new password is left out: it can't be checked by looking,
+    /// and half of one would replace the one that works.
     /// </summary>
     private void FinishTyping()
     {
         try
         {
-            _connectionTreeControl.CommitQuickEdit();
+            _connectionTreeControl.CommitQuickEdit(password: false);
             if (System.Windows.Input.Keyboard.FocusedElement is DependencyObject focused)
                 System.Windows.Input.FocusManager.SetFocusedElement(System.Windows.Input.FocusManager.GetFocusScope(focused), null);
         }

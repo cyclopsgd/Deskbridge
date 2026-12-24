@@ -123,6 +123,13 @@ public static class DisconnectReasonClassifier
     };
 
     /// <summary>
+    /// Whether this logon "error" means that the password we sent did not sign the person in. The
+    /// others are reported during a normal sign-in too: -2 is "the logon goes on", -3 to -7 are
+    /// other screens of the server, and 3 is a notice such as a legal text.
+    /// </summary>
+    public static bool IsLoginRefused(int logonError) => logonError is not ((>= -7 and <= -2) or 3);
+
+    /// <summary>
     /// D-06 skip gate. Returns <c>true</c> for categories whose transient failure
     /// can plausibly clear with a retry (network, DNS, server, protocol, unknown).
     /// Returns <c>false</c> for user-initiated, authentication, and licensing —

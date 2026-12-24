@@ -84,4 +84,16 @@ public sealed class DisconnectReasonClassifierTests
         DisconnectReasonClassifier.Describe(2055, 0, null)
             .Should().Contain("2055");
     }
+
+    [Theory]
+    [InlineData(-1, true)]           // access denied
+    [InlineData(0, true)]            // wrong password
+    [InlineData(1, true)]            // the password has to be changed
+    [InlineData(2, true)]            // another failure
+    [InlineData(-1073741715, true)]  // STATUS_LOGON_FAILURE
+    [InlineData(-2, false)]          // the logon goes on
+    [InlineData(-5, false)]          // the server shows another screen
+    [InlineData(3, false)]           // a notice
+    public void OnlyARefusedPassword_IsNotRemembered(int logonError, bool refused) =>
+        DisconnectReasonClassifier.IsLoginRefused(logonError).Should().Be(refused);
 }

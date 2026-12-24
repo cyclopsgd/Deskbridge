@@ -179,6 +179,33 @@ public sealed class RowTests
     });
 
     [Fact]
+    public Task EditingAFolder_FromItsMenu() => Run(async ui =>
+    {
+        await ui.Menu("Web", "Edit");
+        var dialog = await ui.WaitForDialog<GroupEditorDialog>();
+        await ui.Type(ui.Named<TextBox>("Group name", dialog), "Websites");
+        await ui.Click("Save");
+        await ui.WaitForNoDialog();
+
+        ui.Rows().Should().Contain("Websites").And.NotContain("Web").And.Contain("front");
+        ui.OnDisk().GetGroups().Should().HaveCount(2);
+    });
+
+    [Fact]
+    public Task APortThatIsNoNumber_IsTakenBack_AndExplained() => Run(async ui =>
+    {
+        await ui.MouseClick(ui.Row("jump"));
+        var port = ui.Field<TextBox>("PortTextBox");
+
+        await ui.Type(port, "abc");
+        await ui.Press(Key.Enter, on: port);
+
+        port.Text.Should().Be("3389");
+        ui.Main.ToastStack.Items.Should().ContainSingle(t => t.Message.Contains("must be a number"));
+        OnDisk(ui, "jump").Port.Should().Be(3389);
+    });
+
+    [Fact]
     public Task RenamingAFolderBelowTheList_NeedsAName() => Run(async ui =>
     {
         await ui.MouseClick(ui.Row("Web"));

@@ -31,7 +31,37 @@ public sealed class CredentialMigrationTests
         target.Should().Be("TERMSRV/server1.local");
     }
 
-    // These two use the real Windows Credential Manager, under names nothing else has.
+    // From here on: the real Windows Credential Manager, under names nothing else has.
+
+    [Theory]
+    [InlineData("bob", "CORP", "bob", "CORP")]
+    [InlineData("bob", @"CORP\", "bob", "CORP")]
+    [InlineData(@"CORP\bob", "CORP", "bob", "CORP")]
+    [InlineData("bob", null, "bob", "")]
+    [InlineData("bob", ".", "bob", ".")]
+    [InlineData("bob@corp.example", "", "bob@corp.example", "")]
+    [InlineData("bob@corp.example", "AzureAD", "bob@corp.example", "AzureAD")]
+    public void ALogin_ComesBackAsItWasSaved_AndGoesWhenDeleted(string user, string? domain, string expectedUser, string expectedDomain)
+    {
+        var service = new WindowsCredentialService();
+        var (connection, group) = (new ConnectionModel(), Guid.NewGuid());
+        try
+        {
+            service.StoreForConnection(connection, user, domain, "pässword");
+            service.StoreForGroup(group, user, domain, "group");
+
+            var (own, shared) = (service.GetForConnection(connection)!, service.GetForGroup(group)!);
+            (own.UserName, own.Domain, own.Password).Should().Be((expectedUser, expectedDomain, "pässword"));
+            (shared.UserName, shared.Domain, shared.Password).Should().Be((expectedUser, expectedDomain, "group"));
+        }
+        finally
+        {
+            service.DeleteForConnection(connection);
+            service.DeleteForGroup(group);
+        }
+        service.GetForConnection(connection).Should().BeNull();
+        service.HasGroupCredentials(group).Should().BeFalse();
+    }
 
     private static readonly System.Net.NetworkCredential Login = new("bob", "old-secret", "CORP");
 

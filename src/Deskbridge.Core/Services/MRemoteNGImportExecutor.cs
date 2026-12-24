@@ -146,8 +146,8 @@ public class MRemoteNGImportExecutor : IImportExecutor
     }
 
     /// <summary>
-    /// Which connection in the list each one from the file replaces. The same name counts most and
-    /// then the same user; what is left is matched last, so it can't take another one's place.
+    /// Which connection in the list each one from the file replaces. The same name and user counts
+    /// most, then the name, then the user; what is left is matched last, so it can't take another one's place.
     /// </summary>
     private static Dictionary<ImportedNode, ConnectionModel> FindReplaced(
         IEnumerable<ImportedNode> nodes, ILookup<string, ConnectionModel> existing)
@@ -157,8 +157,9 @@ public class MRemoteNGImportExecutor : IImportExecutor
         var taken = new HashSet<Guid>();
         Func<ImportedNode, ConnectionModel, bool>[] rounds =
         [
+            (node, old) => old.Name == node.Name && SameUser(node, old),
             (node, old) => old.Name == node.Name,
-            (node, old) => string.Equals(old.Username ?? "", node.Username ?? "", StringComparison.OrdinalIgnoreCase),
+            SameUser,
             (_, _) => true,
         ];
         foreach (var matches in rounds)
@@ -172,6 +173,9 @@ public class MRemoteNGImportExecutor : IImportExecutor
             }
         }
         return result;
+
+        static bool SameUser(ImportedNode node, ConnectionModel old) => StoredLogin.IsSamePerson(
+            StoredLogin.Clean(node.Username, node.Domain), StoredLogin.Clean(old.Username, old.Domain));
     }
 
     private static HashSet<Guid> WithParents(IEnumerable<Guid?> groupIds, List<ConnectionGroup> groups)

@@ -46,15 +46,18 @@ copy the folder `%AppData%\Deskbridge` somewhere before you begin.
 - Quick edits below the list are saved to the connection they were typed in, one field at a time.
 - Changes to a user name, domain or password take effect everywhere, also in bulk edit and on folders.
 - Pressing Enter in a text field of an editor keeps what you just typed, and so does closing the window
-  while typing in the fields below the list or in Settings.
+  while typing in the fields below the list or in Settings. A new password there needs Enter or Save.
 - Deleting a folder deletes what is in it, after telling you how much that is. Dragging keeps the order.
 - Search shows results inside their folders, and only acts on what you can see.
 - The user name of a connection wins over the one stored next to its password.
+- User names like `bob@company.com` are saved as typed. They came back as user `bob` in the domain
+  `company.com`, which is a different account when that is not the name of a Windows domain.
 - A screen size set on a connection is used.
 - Passwords from before version 1.1 are copied once, and the ones of the Windows Remote Desktop client stay.
 
 **Import and export**
 - Replacing connections by an import no longer gives one account the saved password of another.
+- A user name written as `CORP\bob` in mRemoteNG is taken apart into user and domain.
 - mRemoteNG import keeps notes and server settings, skips connections you already have, and no longer
   turns SSH or VNC entries into RDP connections.
 
@@ -69,7 +72,8 @@ copy the folder `%AppData%\Deskbridge` somewhere before you begin.
 
 ### Added
 
-- Asks for a missing password when you connect, and offers to remember it once it worked.
+- Asks for a missing password when you connect, and offers to remember it once it worked. A
+  wrong one ends the attempt, and connecting again asks again.
 - Asks before connecting to a server that can't prove who it is. On for new connections; existing ones
   keep their setting. Also in bulk edit.
 - Quick Connect (Ctrl+T): connect to a computer once without adding it to the list.

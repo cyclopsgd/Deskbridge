@@ -230,6 +230,50 @@ public sealed class ReconnectTests
     });
 
     [Fact]
+    public void ASessionThatDropsWhileTheRetryIsStillFinishing_IsNotTriedForeverEither() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        s.Pipeline.ReconnectAsync(server, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            s.Coordinator.OnDisconnectedAfterConnect(s.Open(server), NetworkLost);
+            return new PipelineResult(true);
+        });
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        for (var i = 0; i < 30; i++) s.Tick();
+
+        s.Attempts(server).Should().Be(RdpReconnectCoordinator.MaxAttempts);
+        s.Overlays[^1].ManualReason.Should().Contain("keeps dropping");
+    });
+
+    [Fact]
+    public void AfterALongOutage_ASecondDropGetsNearlyAllAttemptsAgain() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        var attempts = 0;
+        s.Pipeline.ReconnectAsync(server, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            if (++attempts != 18) return new PipelineResult(false, "no route");
+            host = s.Open(server);
+            return new PipelineResult(true);
+        });
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        for (var i = 0; i < 18; i++) s.Tick();
+        attempts.Should().Be(18);
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        for (var i = 0; i < 30; i++) s.Tick();
+
+        attempts.Should().Be(18 + RdpReconnectCoordinator.MaxAttempts - 1);
+    });
+
+    [Fact]
     public void AfterAFailedRetry_TheNextOneIsNotTakenForADuplicate() => Run(s =>
     {
         var server = Server();
@@ -271,6 +315,48 @@ public sealed class ReconnectTests
         s.Tick();
 
         s.Overlays[0].ManualReason.Should().Be("Sign-in needed");
+    });
+
+    [Fact]
+    public void TwoTabsOnOneServerThatThrowEachOtherOut_AreNotRetried() => Run(s =>
+    {
+        const int endedByServer = 3;
+        var (one, two) = (Server("srv"), Server("SRV"));
+        var host = s.Open(one);
+        s.Open(two);
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, endedByServer);
+        s.Settle();
+        s.Tick();
+
+        s.Attempts(one).Should().Be(0);
+        s.Overlays[0].ManualReason.Should().Contain("same server");
+    });
+
+    [Fact]
+    public void WhenEveryAttemptFails_TheLastReasonIsShown_AndNoTabIsClosed() => Run(s =>
+    {
+        var server = Server();
+        var host = s.Open(server);
+        List<IProtocolHost> hosts = [];
+        s.Pipeline.ReconnectAsync(server, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            var next = Substitute.For<IProtocolHost>();
+            next.ConnectionId.Returns(server.Id);
+            hosts.Add(next);
+            s.Bus.Publish(new HostCreatedEvent(server, next));
+            s.Bus.Publish(new ConnectionFailedEvent(server, "no route", null) { IsReconnectAttempt = true, Host = next });
+            return new PipelineResult(false, "failed");
+        });
+
+        s.Coordinator.OnDisconnectedAfterConnect(host, NetworkLost);
+        s.Settle();
+        for (var i = 0; i < 25; i++) s.Tick();
+
+        hosts.Should().HaveCount(RdpReconnectCoordinator.MaxAttempts);
+        foreach (var each in hosts) each.Received().Dispose();
+        s.Overlays[0].ManualReason.Should().Contain("no route");
+        s.Log.Should().NotContain("tab closed");
     });
 
     [Fact]

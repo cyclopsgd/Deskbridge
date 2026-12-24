@@ -377,9 +377,10 @@ public partial class ConnectionTreeControl : UserControl
     private void TreeView_PreviewMouseDown(object sender, MouseButtonEventArgs e) => CommitQuickEdit();
 
     /// <summary>Saves the field that is being typed in, if any.</summary>
-    internal void CommitQuickEdit()
+    /// <param name="password">Whether that goes for a new password as well.</param>
+    internal void CommitQuickEdit(bool password = true)
     {
-        if (QuickPasswordArea.IsKeyboardFocusWithin) EndPasswordEdit(save: true);
+        if (QuickPasswordArea.IsKeyboardFocusWithin) EndPasswordEdit(save: password);
         else if (Keyboard.FocusedElement is TextBox box && QuickPropertiesBody.IsAncestorOf(box)) SaveQuickField(box);
     }
 
