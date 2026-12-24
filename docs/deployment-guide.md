@@ -25,7 +25,7 @@ No administrator rights are required. The installer is packaged with [Velopack](
 To install:
 
 1. Download the latest release from [GitHub Releases](../../releases).
-2. Run the installer (e.g., `Deskbridge-Setup.exe`).
+2. Run the installer (e.g., `Deskbridge-stable-Setup.exe`). It is not signed yet, so SmartScreen warns about it.
 3. The application launches automatically after installation.
 
 ### Silent Installation
@@ -33,7 +33,7 @@ To install:
 Velopack supports silent installation via the `--silent` flag on the setup executable:
 
 ```
-Deskbridge-Setup.exe --silent
+Deskbridge-stable-Setup.exe --silent
 ```
 
 This installs without displaying any UI prompts.
@@ -45,7 +45,7 @@ Deskbridge can be uninstalled through:
 - **Windows Settings**: Settings > Apps > Installed Apps > Deskbridge > Uninstall
 - **Velopack uninstaller**: Located at `%LocalAppData%\Deskbridge`
 
-Uninstalling removes the application files from `%LocalAppData%\Deskbridge`. User data in `%AppData%\Deskbridge` is preserved. To remove all user data, manually delete the `%AppData%\Deskbridge` directory after uninstalling.
+Uninstalling removes the application files from `%LocalAppData%\Deskbridge`. User data in `%AppData%\Deskbridge` is preserved, unless the user turned on *Delete my data when uninstalling* in Settings. Passwords in Windows Credential Manager are kept either way.
 
 ## Data Locations
 
@@ -54,10 +54,10 @@ All user data is stored under `%AppData%\Deskbridge`:
 | File/Directory | Purpose |
 | --- | --- |
 | `connections.json` | Connection definitions (hostnames, usernames, folders, display settings). No passwords. |
-| `settings.json` | Window position, sidebar state, auto-lock timeout, update channel preference. No secrets. |
+| `settings.json` | Window position and preferences. No secrets. |
 | `auth.json` | Master password hash (PBKDF2 envelope). No plaintext passwords. |
 | `logs/` | Serilog rolling log files (`deskbridge-YYYYMMDD.log`). Daily rotation, 10 MB cap per file, 5 files retained. |
-| `audit-YYYY-MM.jsonl` | Append-only audit log. Monthly rotation. Records lock/unlock, connect/disconnect, import/export events. |
+| `audit-YYYY-MM.jsonl` | Append-only audit log. Monthly rotation. Records connections, login changes, imports, exports, locks and updates. |
 
 Connection passwords are stored in **Windows Credential Manager** (not on the filesystem). Each connection uses a `DESKBRIDGE/CONN/{connectionId}` target with `CredentialType.Generic`. Group-level credentials use `DESKBRIDGE/GROUP/{groupId}`.
 
@@ -105,7 +105,7 @@ Deskbridge avoids this conflict entirely because:
 1. The `DESKBRIDGE/*` namespace is invisible to CredSSP negotiation.
 2. Passwords are injected directly into the RDP ActiveX control via `IMsTscNonScriptable.ClearTextPassword`, bypassing CredSSP.
 
-If upgrading from an earlier version that used `TERMSRV/` targets, Deskbridge performs a one-time automatic migration at startup, moving credentials from `TERMSRV/{hostname}` to `DESKBRIDGE/CONN/{connectionId}` and removing the old entries.
+If upgrading from an earlier version that used `TERMSRV/` targets, Deskbridge copies `TERMSRV/{hostname}` entries to `DESKBRIDGE/CONN/{connectionId}` once, for connections with their own login. The old entries stay, because the Windows Remote Desktop client uses the same ones.
 
 ## Group Policy Interactions
 
@@ -124,16 +124,14 @@ Deskbridge checks for updates on startup via the GitHub Releases API. The behavi
 Update channels:
 
 - **Stable**: Default. Receives only releases tagged without a prerelease suffix (e.g., `v1.0.1`).
-- **Beta**: Opt-in via Settings. Receives prerelease versions (e.g., `v1.1.0-beta.1`).
-
-The channel preference is stored in `settings.json` and can be changed in the application settings panel.
+- **Beta**: Receives prerelease versions (e.g., `v1.1.0-beta.1`). There is no switch for it in the app: close Deskbridge and set `useBetaChannel` to `true` under `update` in `settings.json`.
 
 To disable update checks in an enterprise environment, block outbound HTTPS to `api.github.com` at the network level. The application handles update check failures gracefully and continues to function normally.
 
 ## Multi-User Machines
 
-Because Deskbridge installs per-user and stores data per-user, multiple Windows users on the same machine can each have independent Deskbridge installations with separate connection databases and credentials. There is no shared state between users.
+Because Deskbridge installs per-user and stores data per-user, multiple Windows users on the same machine can each have independent Deskbridge installations with separate connection databases and credentials. There is no shared state between users. Each user can have one Deskbridge open at a time; starting it again brings the open one to the front.
 
 ## Session Limits
 
-Each Deskbridge instance supports approximately 15-20 simultaneous RDP sessions. This is a practical limit imposed by GDI handle consumption of the RDP ActiveX control, not a licensing or configuration restriction. A warning is displayed when approaching this limit.
+Each Deskbridge instance supports approximately 15-20 simultaneous RDP sessions. This is a practical limit imposed by GDI handle consumption of the RDP ActiveX control, not a licensing or configuration restriction. A warning appears when more sessions are open than the limit in Settings (15 by default).

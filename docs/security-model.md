@@ -70,7 +70,9 @@ Connections have a `CredentialMode` property:
 
 - **Inherit** (default): The connection pipeline walks up the group tree (connection -> parent group -> grandparent -> root). The first group with stored credentials wins.
 - **Own**: Uses credentials stored under the connection's own `DESKBRIDGE/CONN/{id}` target.
-- **Prompt**: Always prompts the user for credentials before connecting.
+- **Prompt**: Always prompts the user for credentials before connecting. Saves nothing.
+
+When an Inherit or Own connection has no stored login, the same prompt appears with *Remember this password*. The login is stored only after the server accepted it.
 
 This allows enterprise teams to set credentials once on a folder and have all connections within inherit them automatically.
 
@@ -78,7 +80,7 @@ This allows enterprise teams to set credentials once on a folder and have all co
 
 The `DESKBRIDGE/` prefix avoids the `TERMSRV/` namespace that Windows Defender Credential Guard intercepts during CredSSP delegation. Deskbridge injects passwords directly via `IMsTscNonScriptable.ClearTextPassword`, bypassing CredSSP entirely. This eliminates the "Credential Guard does not allow using saved credentials" error that affects tools using `TERMSRV/*` targets.
 
-A one-time migration runs at startup to move any legacy `TERMSRV/{hostname}` entries to the new `DESKBRIDGE/CONN/{id}` format. The migration is idempotent -- connections that already have new-format credentials are skipped.
+Once per installation, legacy `TERMSRV/{hostname}` entries are copied to `DESKBRIDGE/CONN/{id}` for connections with their own login (Own mode) that have none yet. The originals stay: the Windows Remote Desktop client uses the same entries.
 
 ### What Is Protected by DPAPI
 
@@ -99,7 +101,7 @@ Stores connection metadata: name, hostname, port, username, domain, protocol, gr
 
 ### settings.json
 
-Stores application preferences: window position, size, maximised state, sidebar state, auto-lock timeout (in minutes), lock-on-minimise toggle, update channel (stable/beta), and schema version.
+Stores application preferences: window position, size, maximised state, sidebar state, the locking options, text size, limits, the uninstall choice, update channel (stable/beta), and schema version. It decides whether a password is required, so someone who can write to it can turn the lock off. The lock keeps people away from an open Deskbridge, not from the Windows account it runs in.
 
 ## Audit Logging
 
@@ -135,13 +137,13 @@ The following `AuditAction` types are recorded:
 | `Connected` | RDP session established |
 | `Disconnected` | RDP session ended (user or remote) |
 | `FailedConnect` | Connection attempt failed |
-| `Reconnected` | Automatic reconnection succeeded |
+| `Reconnected` | A dropped session is back |
 | `ConnectionCreated` | New connection added |
 | `ConnectionEdited` | Connection properties modified |
 | `ConnectionDeleted` | Connection removed |
-| `ConnectionsImported` | Connections imported from file |
+| `ConnectionsImported` | Connections imported from a file, one record for the whole import |
 | `ConnectionsExported` | Connections exported to file |
-| `CredentialStored` | Credential saved to Windows Credential Manager |
+| `CredentialStored` | Credential saved to Windows Credential Manager. For a folder login, `connectionId` holds the id of the folder |
 | `CredentialDeleted` | Credential removed from Windows Credential Manager |
 | `AppStarted` | Application launched |
 | `AppClosed` | Application exited |
@@ -196,7 +198,7 @@ Serilog writes to rolling files at `%AppData%\Deskbridge\logs\`:
 
 A `DispatcherTimer` fires after a configurable period of inactivity (default: 15 minutes, minimum: 1 minute). The timer resets on mouse and keyboard input within the Deskbridge WPF UI.
 
-Input originating inside a `WindowsFormsHost` (i.e., from an active RDP session) does NOT reset the idle timer. This is intentional: activity in a remote session is not Deskbridge UI activity. The filter walks up the visual/logical tree from the input source and skips the reset if a `WindowsFormsHost` ancestor is found.
+Input inside an RDP session does not reset the idle timer by default: activity in a remote session is not Deskbridge activity. A user who works in one session for hours can turn on *Stay unlocked while I work in a session*; then any input while Deskbridge is the program in front counts.
 
 ### Windows Session Lock
 
@@ -208,16 +210,15 @@ Deskbridge subscribes to `SystemEvents.SessionSwitch` and triggers a lock on:
 
 The event fires on a SystemEvents thread, so the handler marshals to the WPF dispatcher via `BeginInvoke` before publishing the lock event.
 
-### Lock Overlay
+### Lock Screen
 
-When the application locks, the `AppLockController`:
+The lock screen is a layer of the main window (`LockScreenView`), not a dialog, so nothing can close or replace it. When the application locks, `AppLockController`:
 
-1. Snapshots the `Visibility` state of every child element in the host container.
-2. Sets all children to `Visibility.Collapsed` (including WindowsFormsHost elements).
-3. Displays a `ContentDialog`-based lock overlay requiring the master password.
-4. On successful unlock, restores each child to its pre-lock visibility state.
+1. Hides every session. They stay connected. A `WindowsFormsHost` always paints above WPF, so covering it is not enough.
+2. Shows the lock screen and switches everything under it off, so Tab, Enter and shortcuts reach nothing there.
+3. Closes open menus and holds back toasts and new dialogs. A dialog that was open stays as it was, under the lock screen.
 
-This prevents RDP session content from being visible through the WPF overlay, which would otherwise occur due to the WPF/WinForms airspace problem (WindowsFormsHost content always renders on top of WPF elements in the same z-order).
+The right password or PIN brings back exactly what was on screen before. Nothing that finishes in the meantime, such as a reconnect, can show itself until then.
 
 ## No Telemetry
 

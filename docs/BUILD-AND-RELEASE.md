@@ -22,11 +22,9 @@ from these packages.
 
 - **No `<Version>` is set in any csproj.** The version is injected at build time from the
   git tag: `-p:Version=${TAG#v}` (see `.github/workflows/build.yml`).
-- **Latest released version is `v1.2.4`** (2026-04-28; see `git tag`). The next release of the
-  pre-Phase-24 audit fixes would be **`v1.2.5`** (patch — bug fixes only, no new features).
-- `CHANGELOG.md` was **not maintained past 1.0.0** — v1.0.1 through v1.2.4 aren't documented in
-  it. The audit fixes are recorded under its `[Unreleased]` section. Bring the changelog current
-  when cutting the next release.
+- The latest released version is the newest `v*` tag (`v1.2.5` when this was written).
+- `CHANGELOG.md` has no entries for v1.0.1 to v1.2.4. Changes since the last release are under
+  `[Unreleased]`; rename that section when cutting a release.
 - SemVer2 (required by Velopack). A tag **without** a prerelease suffix (`v1.0.0`) ships to
   the **stable** channel; a tag **with** a suffix (`v1.1.0-beta.1`) ships to **beta** as a
   GitHub pre-release. The channel split is driven purely by the presence of a `-` in the
@@ -36,8 +34,8 @@ from these packages.
 
 Releases are **tag-triggered, not push-triggered.**
 
-- **Push to `main`** → runs the `build` job only: build, test (`Category!=UAT&Category!=Slow`),
-  and upload a `win-x64` exe as a 30-day CI artifact. **No release, no version, no installer.**
+- **Push to `main`** → runs the `build` job only: build, test (everything except the traits
+  `Category=UAT` and `Category=Slow`), and upload a `win-x64` exe as a 30-day CI artifact. **No release, no version, no installer.**
 - **Push a tag `vX.Y.Z`** → runs `build`, then:
   - `release` job: `vpk download github` (previous release, for deltas) → `vpk pack` →
     `vpk upload github --publish` to GitHub Releases on the matching channel.
@@ -47,8 +45,8 @@ So to cut a real release:
 
 ```bash
 # 1. make sure main is green and CHANGELOG.md is updated
-git tag v1.0.0            # or v1.1.0-beta.1 for a beta
-git push origin v1.0.0
+git tag v1.3.0            # or v1.3.0-beta.1 for a beta
+git push origin v1.3.0
 # 2. GitHub Actions builds + publishes the Release automatically
 ```
 
@@ -67,7 +65,8 @@ dotnet publish src/Deskbridge/Deskbridge.csproj \
 ### Velopack installer
 
 ```bash
-dotnet tool install -g vpk           # first time only
+# The same version as the Velopack package in Directory.Packages.props
+dotnet tool install -g vpk --version 0.0.1298
 vpk pack -u Deskbridge -v 1.0.0 -p publish -e Deskbridge.exe \
   --packTitle "Deskbridge" --channel stable
 # -> Releases/Deskbridge-stable-Setup.exe  (+ *-full.nupkg, Portable.zip, RELEASES-stable)
@@ -80,14 +79,20 @@ Both `publish/` and `Releases/` are gitignored.
 - **Unsigned.** No code-signing certificate is configured, so `vpk pack` warns and leaves
   every file unsigned. Fine for local testing; production releases should sign (SmartScreen
   will otherwise flag the installer). Signing params would be added to the `vpk pack`/CI step.
-- **vpk vs Velopack library version.** `vpk` (currently 1.2.0) is newer than the `Velopack`
-  library the app references (`0.0.1298`, in `Directory.Packages.props`). `vpk pack` warns
-  ("Velopack library version is lower than vpk version … can occasionally cause compatibility
-  issues"). A locally-packed installer **installs and runs** fine; the risk is only in the
-  auto-update handshake between mismatched versions. The CI installs `vpk` unpinned too, so it
-  hits the same warning. **Follow-up worth doing before the first real release:** either pin
-  `vpk` to a 0.0.x that matches, or bump the `Velopack` library to 1.x and re-verify the update
-  flow. Track this before tagging `v1.0.0`.
+- **Keep `vpk` and the `Velopack` package on the same version.** The CI reads the version from
+  `Directory.Packages.props`, so updating the package updates both. After such an update, try the
+  whole path once with a beta release: install the old version, let it find the new one, update.
+
+## Dependency updates
+
+Dependabot opens pull requests every week. `dependabot-automerge.yml` lets patch and minor
+updates merge by themselves once the build is green. That needs two settings in the repository,
+and does nothing without them:
+
+1. *Settings > General > Allow auto-merge*
+2. *Settings > Rules* (or branch protection) for `main`, with the `build` check required
+
+Packages that touch the RDP control, WPF-UI or Velopack are worth trying by hand first.
 
 ## Related docs
 

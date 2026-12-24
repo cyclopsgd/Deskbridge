@@ -2,9 +2,7 @@
 
 ## Supported Versions
 
-| Version | Supported |
-| ------- | --------- |
-| 1.0.x   | Yes       |
+Only the latest release gets security fixes. Deskbridge updates itself; the current version is on the [releases page](../../releases).
 
 ## Reporting a Vulnerability
 
@@ -28,7 +26,7 @@ Do not open a public issue for security vulnerabilities.
 
 ### Master Password Protection
 
-Deskbridge gates access to the application UI with a master password or 6-digit PIN set by the user on first launch. The password is hashed using:
+Deskbridge can gate access to the application UI with a master password or 6-digit PIN. It asks for one on first launch; the user can continue without. The password is hashed using:
 
 - **Algorithm**: PBKDF2-HMAC-SHA256 (via `Rfc2898DeriveBytes.Pbkdf2`)
 - **Iterations**: 600,000 (per OWASP 2023 guidance for PBKDF2-HMAC-SHA256)
@@ -59,7 +57,7 @@ The `DESKBRIDGE/` prefix is used instead of `TERMSRV/` to avoid conflicts with W
 
 ### What Is Plaintext
 
-- **settings.json**: Window position, sidebar state, auto-lock timeout, update channel preference. Contains no secrets.
+- **settings.json**: Window position and preferences. Contains no secrets. Someone who can write to this file, or delete `auth.json`, can turn the lock off: the lock keeps people away from an open Deskbridge, not from the Windows account it runs in.
 - **connections.json**: Hostnames, usernames, port numbers, folder structure, tags. This is metadata -- passwords are in Windows Credential Manager.
 
 ### Audit Logging
@@ -77,12 +75,12 @@ The audit log file is opened with `FileShare.ReadWrite` so it can be tailed by e
 
 ### Auto-Lock
 
-- **Idle timeout**: Configurable (default 15 minutes). A `DispatcherTimer` resets on mouse/keyboard input within the Deskbridge UI. Input originating inside an RDP session (WindowsFormsHost) does NOT reset the timer.
+- **Idle timeout**: Configurable (default 15 minutes). A `DispatcherTimer` resets on mouse/keyboard input within the Deskbridge UI. Input inside an RDP session does not reset the timer, unless the user turned on *Stay unlocked while I work in a session*.
 - **Session lock**: Subscribes to `SystemEvents.SessionSwitch`. Triggers lock on SessionLock, ConsoleDisconnect, and RemoteDisconnect events.
 - **Lock on minimise**: Optional setting (default off).
 - **Manual lock**: Ctrl+L.
 
-When locked, all WindowsFormsHost children are collapsed to prevent RDP session pixels from rendering through the WPF airspace layer. Sessions remain connected behind the lock overlay.
+While locked, the lock screen covers the window, everything under it is switched off, no shortcut works, no dialog can open, and the sessions are hidden. They stay connected.
 
 ### No Telemetry
 
@@ -99,4 +97,5 @@ The following are outside the scope of Deskbridge's security model:
 
 - **RDP protocol security**: The Remote Desktop Protocol encryption, NLA/CredSSP negotiation, TLS transport, and certificate validation are handled entirely by Microsoft's RDP client (mstscax.dll). Deskbridge wraps the ActiveX control; it does not implement or modify the protocol.
 - **Windows Credential Manager security**: DPAPI protection of stored credentials is an OS-level feature. Vulnerabilities in DPAPI or Windows Credential Manager should be reported to Microsoft.
+- **Server identity**: whether the user is asked before connecting to a server without a trusted certificate is a setting of each connection. It is on for new connections. Connections made with version 1.2.5 or earlier keep their stored value, which was off.
 - **Host-side security**: Security configuration of the remote machines being connected to (firewall rules, RDP server settings, Group Policy) is the responsibility of the infrastructure team, not Deskbridge.

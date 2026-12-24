@@ -248,6 +248,8 @@ The `Appearance` property accepts: **Primary**, **Secondary**, **Info**, **Succe
 
 ### Snackbar — transient toast notifications
 
+> **In Deskbridge:** there is no `SnackbarPresenter`. A snackbar inside the window would be hidden behind live RDP sessions, so `ToastSnackbarService` implements `ISnackbarService` and sends everything to the app's own toast stack (`ToastStackControl`), which sits in a popup. Dialogs go through `IDialogCoordinator`, never straight to `IContentDialogService`. The rest of this section is about WPF-UI in general.
+
 Place a `<ui:SnackbarPresenter x:Name="SnackbarPresenter" />` in your main window Grid. Then show notifications from code:
 
 ```csharp

@@ -13,6 +13,7 @@ src/
   Deskbridge.Protocols.Rdp/       # RDP ActiveX interop (AxMsRdpClient9, WindowsFormsHost)
 tests/
   Deskbridge.Tests/               # Unit and integration tests
+  Deskbridge.UiTests/             # Tests that drive the real main window with fake remote computers
 ```
 
 ### Deskbridge (WPF Application)
@@ -56,7 +57,7 @@ The DI container is `Microsoft.Extensions.DependencyInjection`, configured as th
 | Lifetime | Examples |
 | --- | --- |
 | Singleton | `IEventBus`, `IConnectionStore`, `ICredentialService`, `IConnectionPipeline`, `IAuditLogger`, `IMasterPasswordService`, `IAppLockState`, `ITabHostManager`, `IConnectionCoordinator`, `MainWindowViewModel`, `ConnectionTreeViewModel`, `MainWindow` |
-| Transient | `ConnectionEditorViewModel`, `GroupEditorViewModel`, `CommandPaletteDialog`, `LockOverlayDialog`, `ImportWizardDialog`, `IProtocolHost` (via factory) |
+| Transient | `ConnectionEditorViewModel`, `GroupEditorViewModel`, `CommandPaletteDialog`, `LockOverlayViewModel`, `ImportWizardDialog`, `IProtocolHost` (via factory) |
 
 ### Eager Resolution
 
@@ -92,7 +93,7 @@ Subsystems publish and subscribe without direct references. The weak reference m
 | `ConnectionEstablishedEvent` | Pipeline (PublishConnectedStage) | Tab manager, status bar, toast |
 | `ConnectionClosedEvent` | Pipeline (PublishClosedEventStage) | Tab manager, toast |
 | `ConnectionFailedEvent` | Pipeline | Toast, audit |
-| `ReconnectingEvent` | `RdpReconnectCoordinator` | Reconnect overlay |
+| `ReconnectingEvent` | `ConnectionCoordinator` | Tab state |
 | `TabSwitchedEvent` | Tab manager | Status bar, airspace swapper |
 | `AppLockedEvent` | Idle timer, session lock, Ctrl+L | `AppLockController` |
 | `AppUnlockedEvent` | `AppLockController` | Idle timer restart |
@@ -118,10 +119,11 @@ Registered stages (in execution order):
 
 | Order | Stage | Responsibility |
 | --- | --- | --- |
-| 100 | `ResolveCredentialsStage` | Resolves credentials via inheritance chain or prompts the user |
+| 100 | `ResolveCredentialsStage` | Finds the stored login, through the folders if needed, or asks the user |
 | 200 | `CreateHostStage` | Instantiates the correct `IProtocolHost` via `IProtocolHostFactory` |
 | 300 | `ConnectStage` | Calls `Host.ConnectAsync()` and handles errors |
-| 500 | `UpdateRecentsStage` | Records the connection in recent history |
+| 400 | `UpdateRecentsStage` | Records the connection in recent history |
+| 450 | `RememberLoginStage` | Saves a login typed in the prompt, once the server accepted it |
 
 ### Disconnect Pipeline
 
@@ -178,6 +180,14 @@ The context flows through all stages, allowing each stage to read or enrich it. 
 | `IWindowStateService` | `WindowStateService` | Persists/loads window position and application settings. |
 | `ICommandPaletteService` | `CommandPaletteService` | Registers and provides commands for the command palette. |
 | `IConnectionImporter` | `MRemoteNGImporter` | Parses connection files from external tools. |
+
+## Rules that keep sessions and dialogs working
+
+- **Dialogs** are shown only through `IDialogCoordinator`. The window has one dialog host, and a second dialog in it throws out the first. The coordinator makes them take turns, waits while the app is locked, and hides the sessions behind the dialog.
+- **Session views** belong to `SessionViewport`. It decides which one is visible: the active tab's, and none while the app is locked, a dialog is open or the window is being dragged.
+- **Shortcuts** are all in `KeyboardShortcutRouter`, which is asked only when the app is unlocked and no dialog is open. A `KeyBinding` in XAML would get past that.
+- **Messages** go to the one toast stack in the main window.
+- **Audit records** for the store, logins and password come from wrappers around those services (`AuditedServices.cs`), so a new caller cannot forget them.
 
 ## Data Flow
 
@@ -299,8 +309,9 @@ Package versions are managed centrally with floating versions for patch-level up
 [STAThread]
 static void Main(string[] args)
 {
-    VelopackApp.Build().Run();
+    VelopackApp.Build()...Run();     // install, update and uninstall hooks
     CrashHandler.Install();
+    // SingleInstance: a second start brings the running window to the front and ends here
     var app = new App();
     app.InitializeComponent();
     app.Run();

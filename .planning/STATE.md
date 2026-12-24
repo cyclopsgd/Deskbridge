@@ -25,10 +25,10 @@ See: .planning/PROJECT.md (updated 2026-04-25)
 
 ## Current Position
 
-Phase: 999.1
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-06-01
+Phase: v1.3 complete in code (phase 24 was the last one)
+Plan: none open
+Status: Try on a Windows PC, then release
+Last activity: 2026-12-24 -- whole-repository review and fixes, see [Unreleased] in CHANGELOG.md
 
 Progress: [██████████] 100%
 
@@ -156,8 +156,8 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
-- [PIN entry dialog edges clipped at startup](todos/pending/2026-05-02-pin-entry-dialog-edges-clipped-at-startup.md) — UI (surfaced during Phase 21 UAT)
-- [Text size changer inconsistent — folder quick panel always too big](todos/pending/2026-05-02-text-size-changer-inconsistent-in-folder-quick-panel.md) — UI (surfaced during Phase 21 UAT)
+- Try on real Windows: connect, drop and reconnect, lock and unlock, install, update, uninstall
+- Get a code-signing certificate for the installer
 
 ### Quick Tasks Completed
 

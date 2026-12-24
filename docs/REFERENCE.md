@@ -341,7 +341,7 @@ public interface IConnectionPipeline
 ```
 
 Default v1 stages (in order):
-1. **ResolveCredentialsStage** (Order: 100) — resolves credentials via inheritance chain. If connection CredentialMode is `Own`, look up connection-specific credentials. If `Inherit` (default), walk up the group tree: connection → parent group → grandparent → root. First group with stored credentials wins. If `Prompt` or nothing found, prompt the user. Resolved credentials are set on `ConnectionContext.ResolvedPassword`.
+1. **ResolveCredentialsStage** (Order: 100) — resolves credentials via inheritance chain. If connection CredentialMode is `Own`, look up connection-specific credentials. If `Inherit` (default), walk up the group tree: connection → parent group → grandparent → root. First group with stored credentials wins. If `Prompt` or nothing found, prompt the user; a login typed because none was found can be remembered once the server accepted it (`RememberLoginStage`). Resolved credentials are set on `ConnectionContext.ResolvedPassword`.
 2. **CreateHostStage** (Order: 200) — instantiate the correct `IProtocolHost` based on protocol type
 3. **ConnectStage** (Order: 300) — call `Host.ConnectAsync()`, handle errors
 4. **PublishConnectedStage** (Order: 400) — publish `ConnectionEstablishedEvent` to event bus
@@ -543,7 +543,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 - Siting: add to container BEFORE setting properties
 - Password: via `IMsTscNonScriptable` cast from `GetOcx()`
 - Lifecycle: managed through `IConnectionPipeline` — never called directly from UI code
-- Reconnection: overlay "Connection lost — Reconnect / Close", exponential backoff (2s, 4s, 8s, max 30s)
+- Reconnection: an overlay per tab, exponential backoff (2s, 4s, 8s, 16s, then 30s, 20 attempts). No automatic attempts when they could only fail again (wrong password, locked account, signed in elsewhere): say why and wait
 - Strict disposal sequence on tab close
 - Publishes all lifecycle events to `IEventBus`
 
@@ -569,7 +569,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 - Escape: Exit fullscreen
 
 ### Notifications
-- Toast stack (bottom-right): connected, disconnected, reconnecting
+- One toast stack (bottom-right) for every message. Quiet about what the person can already see, such as the active tab connecting
 - No modals for non-critical events
 - Consumed via `INotificationService`
 - Auto-generated from event bus subscriptions (connection failures, updates)
@@ -579,8 +579,8 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 - Store in `%AppData%/Deskbridge/settings.json`
 
 ### Security & Logging
-- **App lock:** Master password required on app launch. Password hash (PBKDF2 with random salt) stored in `%AppData%/Deskbridge/auth.json`. On first run, prompt user to set a master password. The lock screen is a full-window overlay — no access to connections, credentials, or settings without the password. This does not encrypt individual credentials (they remain in Windows Credential Manager, protected by Windows login). It gates access to the Deskbridge UI itself.
-- **Session timeout:** After a configurable period of inactivity (default 15 minutes, configurable in settings), the app auto-locks and shows the master password prompt. RDP sessions remain connected behind the lock — only the Deskbridge UI is gated. Mouse movement and keyboard input within Deskbridge reset the timer. Timer is not reset by activity inside an RDP session (the RDP control consumes input directly).
+- **App lock:** Master password or PIN required on app launch, unless the user chose to go without. Password hash (PBKDF2 with random salt) stored in `%AppData%/Deskbridge/auth.json`. On first run, prompt user to set a master password. The lock screen is a full-window overlay — no access to connections, credentials, or settings without the password. This does not encrypt individual credentials (they remain in Windows Credential Manager, protected by Windows login). It gates access to the Deskbridge UI itself.
+- **Session timeout:** After a configurable period of inactivity (default 15 minutes, configurable in settings), the app auto-locks and shows the master password prompt. RDP sessions remain connected behind the lock — only the Deskbridge UI is gated. Mouse movement and keyboard input within Deskbridge reset the timer. Timer is not reset by activity inside an RDP session, unless the user turned on "Stay unlocked while I work in a session".
 - **Lock controls:** Ctrl+L to manually lock. Lock on Windows session lock (subscribe to `SystemEvents.SessionSwitch`). Option to lock on minimise.
 - Serilog rolling file: `%AppData%/Deskbridge/logs/`, 10MB cap, 5 files
 - Audit log: `%AppData%/Deskbridge/audit.jsonl`, append-only, monthly rotation

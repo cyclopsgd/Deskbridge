@@ -58,7 +58,8 @@ src/
   Deskbridge.Core/                # Business logic — interfaces, services, models, pipeline
   Deskbridge.Protocols.Rdp/       # RDP ActiveX interop — AxMsRdpClient9, WindowsFormsHost
 tests/
-  Deskbridge.Tests/               # Unit and integration tests (473 test methods across 59 files)
+  Deskbridge.Tests/               # Unit and integration tests
+  Deskbridge.UiTests/             # The real main window, with fake remote computers
 ```
 
 ### 2.2 Dependency Diagram
@@ -81,87 +82,14 @@ Core has no outward dependencies. Both the WPF application and the RDP protocol 
 
 The DI container is `Microsoft.Extensions.DependencyInjection`, configured in `App.xaml.cs` as the composition root. Every service is registered as an interface. No service constructs another service directly.
 
-#### Singleton Registrations
+`App.ConfigureServices` is the list of registrations; it is not repeated here. The rules behind it:
 
-```csharp
-// Core services
-services.AddSingleton<IEventBus, EventBus>();
-services.AddSingleton<INotificationService, NotificationService>();
-services.AddSingleton<IAuditLogger, AuditLogger>();
-services.AddSingleton<IConnectionPipeline, ConnectionPipeline>();
-services.AddSingleton<IDisconnectPipeline, DisconnectPipeline>();
-services.AddSingleton<IConnectionStore>(sp => { var s = new JsonConnectionStore(); s.Load(); return s; });
-services.AddSingleton<ICredentialService, WindowsCredentialService>();
-services.AddSingleton<IConnectionQuery>(sp => new ConnectionQueryService(...));
-services.AddSingleton<IProtocolHostFactory, RdpProtocolHostFactory>();
-services.AddSingleton<IConnectionCoordinator, ConnectionCoordinator>();
-services.AddSingleton<ITabHostManager, TabHostManager>();
-services.AddSingleton<ISnackbarService, SnackbarService>();
-services.AddSingleton<IContentDialogService, ContentDialogService>();
-services.AddSingleton<ICredentialPromptService, CredentialPromptService>();
-services.AddSingleton<IWindowStateService, WindowStateService>();
-services.AddSingleton<IUpdateService>(sp => new UpdateService(...));
-services.AddSingleton<IAppLockState, AppLockState>();
-services.AddSingleton<ICommandPaletteService>(sp => new CommandPaletteService(...));
-services.AddSingleton<IMasterPasswordService>(sp => new MasterPasswordService(...));
-services.AddSingleton<RdpReconnectCoordinator>();
-services.AddSingleton<AirspaceSwapper>();
-services.AddSingleton<IdleLockService>(sp => new IdleLockService(...));
-services.AddSingleton<SessionLockService>(sp => new SessionLockService(...));
-services.AddSingleton<AppLockController>(sp => new AppLockController(...));
-services.AddSingleton<ToastStackViewModel>();
-services.AddSingleton<ToastSubscriptionService>();
+- Everything that holds state or listens to the event bus is a singleton: the stores and services in Core, the coordinator and tab manager, the lock services, the toast stack, `MainWindowViewModel`, `ConnectionTreeViewModel` and `MainWindow`.
+- Dialogs and their view models are transient, so each opening starts fresh. The window gets them through `Func<TDialog>` factories.
+- Connect and disconnect stages are registered under `IConnectionPipelineStage` and `IDisconnectPipelineStage`; `App.StartAsync` adds all of them to the pipelines. Their `Order` decides the sequence, not the order of registration.
+- `IConnectionStore`, `ICredentialService` and `IMasterPasswordService` resolve to a wrapper from `AuditedServices.cs` that writes the audit record and passes the call on.
 
-// ViewModels (singletons)
-services.AddSingleton<MainWindowViewModel>(sp => new MainWindowViewModel(...));
-services.AddSingleton<ConnectionTreeViewModel>();
-
-// Views (singletons)
-services.AddSingleton<ConnectionTreeControl>();
-services.AddSingleton<MainWindow>(sp => new MainWindow(...));
-```
-
-#### Transient Registrations
-
-```csharp
-services.AddTransient<ConnectionEditorViewModel>();
-services.AddTransient<GroupEditorViewModel>();
-services.AddTransient<CommandPaletteViewModel>();
-services.AddTransient<CommandPaletteDialog>();
-services.AddTransient<LockOverlayViewModel>();
-services.AddTransient<LockOverlayDialog>();
-services.AddTransient<ChangePasswordViewModel>();
-services.AddTransient<ChangePasswordDialog>();
-services.AddTransient<ImportWizardViewModel>();
-services.AddTransient<ImportWizardDialog>();
-services.AddTransient<ReconnectOverlayViewModel>();
-services.AddTransient<ConnectionEditorDialog>();
-services.AddTransient<GroupEditorDialog>();
-```
-
-#### Pipeline Stage Registrations
-
-```csharp
-// Connect stages
-services.AddSingleton<IConnectionPipelineStage, ResolveCredentialsStage>();
-services.AddSingleton<IConnectionPipelineStage, CreateHostStage>();
-services.AddSingleton<IConnectionPipelineStage, ConnectStage>();
-services.AddSingleton<IConnectionPipelineStage, UpdateRecentsStage>();
-
-// Disconnect stages
-services.AddSingleton<IDisconnectPipelineStage, DisconnectStage>();
-services.AddSingleton<IDisconnectPipelineStage, DisposeStage>();
-services.AddSingleton<IDisconnectPipelineStage, PublishClosedEventStage>();
-```
-
-#### Factory Registrations
-
-```csharp
-services.AddTransient<Func<CommandPaletteDialog>>(sp => () => sp.GetRequiredService<CommandPaletteDialog>());
-services.AddTransient<Func<LockOverlayDialog>>(sp => () => sp.GetRequiredService<LockOverlayDialog>());
-services.AddTransient<Func<ChangePasswordDialog>>(sp => () => sp.GetRequiredService<ChangePasswordDialog>());
-services.AddTransient<Func<ImportWizardDialog>>(sp => () => sp.GetRequiredService<ImportWizardDialog>());
-```
+`AppTests` and `DiCompositionTests` check the real registrations.
 
 ### 2.4 Event Bus Topology
 
@@ -181,10 +109,10 @@ public interface IEventBus
 | Event | Publisher(s) | Subscriber(s) |
 | --- | --- | --- |
 | `ConnectionRequestedEvent` | UI (tree double-click, command palette) | `ConnectionCoordinator` |
-| `ConnectionEstablishedEvent` | Pipeline (`PublishConnectedStage`) | TabHostManager, status bar, toast |
+| `ConnectionEstablishedEvent` | `ConnectStage` | TabHostManager, status bar, toast |
 | `ConnectionClosedEvent` | Pipeline (`PublishClosedEventStage`) | TabHostManager, toast |
 | `ConnectionFailedEvent` | Pipeline | Toast, audit |
-| `ReconnectingEvent` | `RdpReconnectCoordinator` | Reconnect overlay |
+| `ReconnectingEvent` | `ConnectionCoordinator` | `MainWindowViewModel` (tab state), toast, audit |
 | `TabOpenedEvent` | TabHostManager | `MainWindowViewModel` (adds tab VM) |
 | `TabClosedEvent` | TabHostManager | `MainWindowViewModel` (removes tab VM) |
 | `TabSwitchedEvent` | TabHostManager | `MainWindowViewModel` (status bar, active tab), `AirspaceSwapper` |
@@ -203,32 +131,13 @@ The application follows a carefully ordered startup sequence. Several ordering c
 
 ### 3.1 Program.Main (Entry Point)
 
-```csharp
-[STAThread]
-static void Main(string[] args)
-{
-    VelopackApp.Build()
-        .OnBeforeUninstallFastCallback(v =>
-        {
-            var appData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "Deskbridge");
-            if (Directory.Exists(appData))
-                Directory.Delete(appData, recursive: true);
-        })
-        .Run();
-    CrashHandler.Install();
-    var app = new App();
-    app.InitializeComponent();
-    app.Run();
-}
-```
-
-**Step 1: Velopack bootstrap** -- `VelopackApp.Build().Run()` must be the first call. It handles Velopack install/update/uninstall hooks before the WPF application starts. The `OnBeforeUninstallFastCallback` deletes user data from `%AppData%\Deskbridge` on uninstall.
+**Step 1: Velopack bootstrap** -- `VelopackApp.Build()...Run()` must be the first call. It handles the install, update and uninstall hooks before WPF starts. The uninstall hook runs `UninstallCleanup`, which deletes `%AppData%\Deskbridge` only if the user turned that on in Settings.
 
 **Step 2: CrashHandler.Install()** -- Installs `AppDomain.CurrentDomain.UnhandledException` and `TaskScheduler.UnobservedTaskException` hooks BEFORE constructing the WPF `App`. A crash inside the `App` constructor or `InitializeComponent` still hits the logger. The `Dispatcher` hook cannot be installed yet because `Application.Current` is null.
 
-**Step 3: App construction and run** -- Standard WPF lifecycle.
+**Step 3: One Deskbridge per user** -- `SingleInstance` takes a named mutex. Two running copies would overwrite each other's connections file, so a second start asks the first to come to the front and ends.
+
+**Step 4: App construction and run** -- Standard WPF lifecycle.
 
 ### 3.2 App.OnStartup
 
@@ -238,28 +147,19 @@ static void Main(string[] args)
 
 3. **Theme application** -- Applies dark Fluent theme with Mica backdrop and `#007ACC` accent colour.
 
-4. **DI container build** -- Calls `ConfigureServices(services)` then `services.BuildServiceProvider()`.
+4. **DI container build** -- `ConfigureServices(services)`, then `StartAsync(services)`, which does the rest. The UI tests call `StartAsync` too, with the parts that reach outside the app replaced.
 
-5. **Credential migration** -- One-time idempotent migration from legacy `TERMSRV/*` entries to `DESKBRIDGE/CONN/*` targets. Must run after `IConnectionStore.Load()` and before any connection attempts.
+5. **Connections** -- `IConnectionStore.LoadAsync()` reads the file off the UI thread. A damaged or newer file is set aside, not overwritten, and the user is told.
 
-6. **Pipeline wiring** -- Resolves all `IConnectionPipelineStage` and `IDisconnectPipelineStage` instances and adds them to the respective pipelines.
+6. **Old logins** -- Once per installation, `TERMSRV/*` entries are copied to `DESKBRIDGE/CONN/*` for Own-mode connections without a login.
 
-7. **Eager singleton resolution** -- The following services are resolved eagerly to ensure their event bus subscriptions are active before user interaction:
-   - `IConnectionCoordinator` -- bridges connection requests to the pipeline
-   - `ITabHostManager` -- manages host mounting/unmounting for tabs
-   - `ToastSubscriptionService` -- subscribes to 6 bus events for toast notifications
-   - `IdleLockService` -- starts idle timer and `InputManager.PreProcessInput` listener
-   - `SessionLockService` -- subscribes to `SystemEvents.SessionSwitch`
+7. **Pipeline wiring** -- Adds all registered stages to the two pipelines.
 
-8. **Window display** -- `mainWindow.Show()` realizes the visual tree.
+8. **Eager singletons** -- `IConnectionCoordinator`, `ITabHostManager`, `ToastSubscriptionService`, `IdleLockService` and `SessionLockService` are resolved now, so that they are listening before the user can do anything.
 
-9. **AppLockController resolution** -- Resolved AFTER `Show()` because it takes `IHostContainerProvider` (the MainWindow) and needs the visual tree realized before capturing children. Subscribes to `AppLockedEvent` in its constructor.
+9. **Window** -- `mainWindow.Show()`, then `AppLockController`, because the window is its lock screen. `EnsureLockedOnStartupAsync()` puts the lock screen up before the first frame is drawn.
 
-10. **Import wizard factory wiring** -- Sets the import wizard factory on MainWindow.
-
-11. **Startup lock** -- `lockController.EnsureLockedOnStartupAsync()` is fire-and-forget. Handles both returning-user (unlock mode) and first-run (setup mode) flows.
-
-12. **Update check** -- If the app is installed via Velopack (`updateService.IsInstalled`), a background task checks for updates. In dev mode (running from IDE), the check is skipped.
+10. **Update check** -- In the background, and only for an installed copy.
 
 ### 3.3 Exception Handling Architecture
 
@@ -271,7 +171,7 @@ static void Main(string[] args)
 | `Application.DispatcherUnhandledException` | UI thread | Yes -- `e.Handled = true` survives |
 | `TaskScheduler.UnobservedTaskException` | Fire-and-forget Tasks | Yes -- `e.SetObserved()` survives |
 
-For dispatcher exceptions, `TryShowCrashDialog` marshals to the WPF dispatcher, resolves `IContentDialogService` from the DI container via `App.Services`, and shows a `CrashDialog` with copy-details and restart functionality. If the dialog cannot be shown (e.g., crash during app construction), the exception is logged to Serilog and the process exits.
+For dispatcher exceptions, `TryShowCrashDialog` marshals to the WPF dispatcher and shows `CrashDialog` through `IDialogCoordinator`, with *Copy Details*, *Restart* and *Keep Working*. If the dialog cannot be shown (e.g., crash during app construction), the exception is only logged.
 
 ---
 
@@ -306,10 +206,11 @@ public sealed class ConnectionPipeline : IConnectionPipeline
 
 | Order | Stage | Responsibility |
 | --- | --- | --- |
-| 100 | `ResolveCredentialsStage` | Resolves credentials via the inheritance chain or prompts the user |
+| 100 | `ResolveCredentialsStage` | Finds the stored login, through the folders if needed, or prompts the user |
 | 200 | `CreateHostStage` | Instantiates the correct `IProtocolHost` via `IProtocolHostFactory` |
 | 300 | `ConnectStage` | Calls `Host.ConnectAsync()` and handles COM exceptions |
-| 500 | `UpdateRecentsStage` | Records the connection in recent history |
+| 400 | `UpdateRecentsStage` | Records the connection in recent history |
+| 450 | `RememberLoginStage` | Saves a login typed in the prompt, once the server accepted it |
 
 ### 4.3 Disconnect Pipeline Stages
 
@@ -346,7 +247,7 @@ ResolveCredentialsStage
     +--> CredentialMode == Inherit? --> ICredentialService.ResolveInherited()
     |                                  (walks group tree: connection -> parent -> grandparent -> root)
     |                                  (cycle detection via HashSet<Guid>)
-    +--> CredentialMode == Prompt?  --> UI credential prompt (ContentDialog)
+    +--> CredentialMode == Prompt, or nothing found --> UI credential prompt (ContentDialog)
     |
     v
 ConnectionContext.ResolvedPassword set
@@ -475,10 +376,12 @@ On `WM_ENTERSIZEMOVE`:
 4. Collapse all WFH elements (using `Visibility.Collapsed`, not `Hidden` -- `Hidden` can tear down the hosted AxHost HWND on some servers like xrdp).
 
 On `WM_EXITSIZEMOVE`:
-1. Restore each WFH to its pre-drag visibility (NOT unconditionally to `Visible` -- background tabs stay `Collapsed`).
+1. Restore each WFH to the visibility it should have now (NOT unconditionally to `Visible` -- background tabs stay `Collapsed`).
 2. Hide the snapshot overlays.
 
-**Lock overlay mitigation:** See [Section 6.3](#63-lock-orchestration).
+`AirspaceSwapper` counts everything that needs the sessions out of the way: a drag, an open dialog, the lock screen. They come back when the last of these ends. `SessionViewport` decides which session that is.
+
+**Lock screen:** See [Section 6.3](#63-lock-orchestration).
 
 ### 5.5 Thread Affinity
 
@@ -494,16 +397,17 @@ if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
 
 ### 5.6 Session Limits and GDI Handles
 
-Each RDP session consumes GDI handles. The practical limit is approximately 15-20 simultaneous sessions per process. A warning is displayed when approaching this limit. Inactive tabs set `BitmapPeristence = 0` (COM typelib misspelling -- intentional) and `CachePersistenceActive = 0` to reduce GDI handle consumption.
+Each RDP session consumes GDI handles. The practical limit is approximately 15-20 simultaneous sessions per process. A warning appears when more sessions are open than the limit in Settings (15 by default). Inactive tabs set `BitmapPeristence = 0` (COM typelib misspelling -- intentional) and `CachePersistenceActive = 0` to reduce GDI handle consumption.
 
 ### 5.7 Reconnection
 
 On unexpected disconnect (network drop, server reboot, session timeout), `RdpReconnectCoordinator` drives an exponential backoff reconnection loop:
 
-- Initial delay: 2 seconds
-- Subsequent delays: 4s, 8s, capped at 30 seconds maximum
-- A reconnection overlay is shown with "Reconnect" and "Close" options
-- User-initiated disconnects (tab close) suppress the reconnect overlay by setting `_userInitiatedClose = true` before calling `rdp.Disconnect()`
+- Waits of 2, 4 and 8 seconds, then 16, then 30 seconds each, up to 20 attempts
+- Each tab has its own overlay, also when it is in the background. It shows the attempt and a *Cancel* button, and *Reconnect* and *Close tab* once Deskbridge has stopped trying
+- No automatic attempts after a wrong password, a locked account, a licensing problem or a sign-in elsewhere: they would fail the same way, and could lock the account. The overlay says what happened and waits
+- Signing out inside the session closes the tab
+- Closing the tab or the app cancels the attempts
 
 ---
 
@@ -568,22 +472,9 @@ Connection passwords are stored in Windows Credential Manager using `CredentialT
 
 The `DESKBRIDGE/` prefix is used instead of `TERMSRV/` to avoid conflicts with Windows Defender Credential Guard, which intercepts `TERMSRV/*` entries for CredSSP delegation. Deskbridge injects passwords directly via `IMsTscNonScriptable.ClearTextPassword`, bypassing CredSSP entirely.
 
-**Legacy migration:** A one-time idempotent migration runs at startup to move any legacy `TERMSRV/{hostname}` entries to `DESKBRIDGE/CONN/{id}` format. The migration checks both `CredentialType.Windows` (canonical for TERMSRV/) and `CredentialType.Generic` (legacy fallback), writes to the new target, and removes the old entries.
+**Old logins:** Once per installation, `TERMSRV/{hostname}` entries are copied to `DESKBRIDGE/CONN/{id}` for Own-mode connections that have no login yet. Both `CredentialType.Windows` (canonical for TERMSRV/) and `CredentialType.Generic` are checked. The originals stay, because the Windows Remote Desktop client uses them.
 
-**Inheritance resolution:** `WindowsCredentialService.ResolveInherited()` walks the group parent chain with cycle detection:
-
-```csharp
-var visited = new HashSet<Guid>();
-var groupId = connection.GroupId;
-while (groupId.HasValue)
-{
-    if (!visited.Add(groupId.Value)) break; // Cycle detected
-    var cred = GetForGroup(groupId.Value);
-    if (cred is not null) return cred;
-    var group = connectionStore.GetGroupById(groupId.Value);
-    groupId = group?.ParentGroupId;
-}
-```
+**Inheritance resolution:** `WindowsCredentialService.ResolveInherited()` walks the group parent chain with cycle detection. The nearest group with a login wins:
 
 ### 6.3 Lock Orchestration
 
@@ -594,23 +485,19 @@ The lock system has three components, each with a distinct responsibility:
 Subscribes to `AppLockedEvent` on the bus. All lock triggers (idle timer, session switch, Ctrl+L, minimize-to-lock) fan in here.
 
 **Lock flow:**
-1. Capture every `HostContainer` child's `Visibility` into a dictionary.
-2. Set all children to `Visibility.Collapsed` (including WindowsFormsHost elements, solving the airspace problem).
-3. Flip `IAppLockState.IsLocked`.
-4. Write audit record.
-5. Show `LockOverlayDialog` (ContentDialog).
+1. Flip `IAppLockState.IsLocked`. From here on `IDialogCoordinator` shows no dialog and `MainWindow` handles no shortcut.
+2. Show `LockScreenView`, a layer of the window (`ILockScreen`): hide the sessions, close open menus, switch off everything underneath.
+3. Write the audit record.
 
-**Unlock flow:**
-1. Restore each child to its pre-lock visibility state (NOT all-Visible -- inactive tab WFH elements that were already `Collapsed` stay `Collapsed`).
-2. Flip `IAppLockState.IsLocked`.
-3. Publish `AppUnlockedEvent`.
-4. Write audit record.
+**Unlock flow:** the same in reverse. An open dialog, the active tab and the keyboard focus are as they were. Then `AppUnlockedEvent` is published and dialogs that were waiting get their turn.
+
+When no password is set, a lock request does nothing, because nothing could unlock it. The first start is the exception: the lock screen then offers to set a password, or to continue without one.
 
 #### IdleLockService
 
 A `DispatcherTimer` configured with the user's auto-lock timeout (default 15 minutes, minimum 1 minute). Resets on mouse/keyboard input within the Deskbridge WPF UI.
 
-Input originating inside a `WindowsFormsHost` (i.e., from an active RDP session) does NOT reset the idle timer. The filter walks up the visual/logical tree from the input source using `FindAncestor<WindowsFormsHost>()` and skips the reset if a WindowsFormsHost ancestor is found. This is intentional -- activity in a remote session is not Deskbridge UI activity.
+Input inside an RDP session does not reset the timer by default. With *Stay unlocked while I work in a session* turned on, the timer also restarts when Windows reports recent input while Deskbridge is the program in front.
 
 #### SessionLockService
 
@@ -647,11 +534,11 @@ An append-only JSONL audit log records security-relevant events at `%AppData%\De
 | `Connected` | RDP session established |
 | `Disconnected` | RDP session ended |
 | `FailedConnect` | Connection attempt failed |
-| `Reconnected` | Automatic reconnection succeeded |
+| `Reconnected` | A dropped session is back |
 | `ConnectionCreated` | New connection added |
 | `ConnectionEdited` | Connection properties modified |
 | `ConnectionDeleted` | Connection removed |
-| `ConnectionsImported` | Connections imported from file |
+| `ConnectionsImported` | Connections imported from a file, one record for the whole import |
 | `ConnectionsExported` | Connections exported to file |
 | `CredentialStored` | Credential saved to Windows Credential Manager |
 | `CredentialDeleted` | Credential removed |
@@ -752,7 +639,7 @@ public partial class MainWindowViewModel : ObservableObject
 
 The command palette (Ctrl+Shift+P) provides fuzzy search across connections and commands:
 
-**Empty state:** top 5 recent connections, then the registered commands (New Connection, Open Settings, Disconnect All, Quick Connect, Import Connections, Export JSON, Export CSV).
+**Empty state:** top 5 recent connections, then the registered commands (New Connection, Settings, Disconnect All, Quick Connect, Import Connections, Export JSON, Export CSV).
 
 **Search state:** `IConnectionQuery.Search()` is called exactly once per keystroke. Results are scored: connection scores are approximated as `100 - index` from the search result. Commands are scored via `ICommandPaletteService.ScoreCommand()`. The merge sorts by score descending, with commands winning ties.
 
@@ -760,7 +647,7 @@ The `CommandPaletteViewModel` is transient -- a fresh instance per palette sessi
 
 ### 7.5 Toast Notification Stack
 
-A custom `ToastStackControl` replaces WPF-UI's single-snackbar FIFO `SnackbarPresenter`:
+`ToastStackControl` is the one place for messages. There is no `SnackbarPresenter`: `ISnackbarService` is implemented by `ToastSnackbarService`, which passes everything to the same stack. The stack lives in a popup, so it shows above live sessions:
 
 - Maximum 3 visible items -- a 4th push evicts the oldest
 - Newest items appear at the top (index 0)
@@ -768,7 +655,7 @@ A custom `ToastStackControl` replaces WPF-UI's single-snackbar FIFO `SnackbarPre
 - Hover pauses all timers; mouse leave resumes them
 - Explicit dismiss removes immediately regardless of sticky state
 
-`ToastSubscriptionService` subscribes to 6 bus events and pushes formatted toasts into the shared `ToastStackViewModel`.
+`ToastSubscriptionService` turns bus events into toasts. It stays quiet about what the user can already see, such as the tab on screen connecting.
 
 ### 7.6 Tab Management
 
@@ -777,6 +664,7 @@ A custom `ToastStackControl` replaces WPF-UI's single-snackbar FIFO `SnackbarPre
 - Persistent multi-host container (`HostContainer` Grid in MainWindow): every WFH is parented here exactly once on mount and removed only on tab close
 - Tab reorder via drag-and-drop (`TabReorderBehavior` attached behavior)
 - Tab state indicators: connecting (ProgressRing), reconnecting (amber dot), error (red dot)
+- With more tabs than fit, the tab bar scrolls and keeps the active tab in view
 - Tab close: middle-click, Ctrl+W, close button, context menu (Close / Close Others / Close All)
 - Last-closed LRU for Ctrl+Shift+T reopening
 
@@ -792,7 +680,7 @@ Fields per connection: `Id` (GUID), `Name`, `Hostname`, `Port` (default 3389), `
 
 Groups: `Id`, `Name`, `ParentGroupId`, `SortOrder`.
 
-Written atomically (tmp + rename) by `JsonConnectionStore`.
+Written by `JsonConnectionStore` through `AtomicFile`: a temporary file, flushed to disk, then a rename, with a few tries in case a virus scanner has the file open. If a save fails, the change is taken back in memory as well, so the list never shows what the file does not have. Before the first change to a file from an older version, or one that needed repair, a copy is kept.
 
 ### 8.2 settings.json
 
@@ -800,8 +688,8 @@ Stored at `%AppData%\Deskbridge\settings.json`. Contains application preferences
 
 - Window position, size, maximised state, sidebar state
 - Auto-lock timeout (in minutes)
-- Lock-on-minimise toggle
-- Require-master-password toggle
+- Lock-on-minimise, stay-unlocked-in-a-session and require-password toggles
+- Text size, bulk operation limits, whether uninstalling deletes the data
 - Update channel preference (stable/beta)
 - Schema version
 
@@ -863,7 +751,7 @@ public UpdateService(IEventBus bus, string repoUrl, bool useBetaChannel)
 ### 9.2 Channel Support
 
 - **Stable:** Default. Receives only releases tagged without a prerelease suffix (e.g., `v1.0.1`).
-- **Beta:** Opt-in via Settings. Receives prerelease versions (e.g., `v1.1.0-beta.1`). Channel preference is stored in `settings.json`.
+- **Beta:** Receives prerelease versions (e.g., `v1.1.0-beta.1`). There is no switch in the app; it is `update.useBetaChannel` in `settings.json`.
 
 ### 9.3 Update Flow
 
@@ -902,19 +790,18 @@ Parses `confCons.xml` (mRemoteNG's configuration format):
 
 - **XXE prevention:** `XmlReaderSettings.DtdProcessing = DtdProcessing.Prohibit`
 - **Encrypted file detection:** Checks `FullFileEncryption="True"` attribute and surfaces a user-friendly error message
-- **Protocol mapping:** RDP, SSH2/SSH1 (mapped to SSH), VNC; defaults to RDP for unknown protocols
+- **Protocol mapping:** RDP. Everything else is shown with its own name and cannot be imported, because nothing in Deskbridge could open it
 - **Name sanitization:** Strips path separators (`/`, `\`) and control characters to prevent path traversal or UI injection
-- **Password handling:** The `Password` attribute is explicitly skipped -- never read, stored, or logged. Imported connections have `CredentialMode = Prompt`.
+- **Password handling:** The `Password` attribute is explicitly skipped -- never read, stored, or logged. Imported connections have `CredentialMode = Own`; the first connect asks for the login and offers to remember it.
 
 ### 10.3 Import Wizard Flow
 
-4-step wizard: source selection, file picker, tree preview with checkboxes, confirm.
+4-step wizard: source, file, preview, result.
 
-- Tree preview shows imported nodes with per-item checkboxes
-- Folder toggle cascades to all children
-- Non-RDP connections are imported but marked unsupported
-- Duplicate detection by hostname (auto-rename with "(imported)" suffix)
-- Groups are created or reused by name + parent path
+- The preview shows folders and connections with checkboxes. A folder's checkbox shows whether all, some or none of its contents are ticked
+- A duplicate is a connection with the same hostname and port as an existing one. One choice covers all of them: skip (default), replace, or add another copy
+- Folders are created, or reused by name and parent
+- Errors show on the step they belong to, and *Back* goes back without losing the choices
 
 ### 10.4 Export Formats
 
@@ -965,11 +852,11 @@ The `build.yml` workflow handles build, test, and release:
 
 ```yaml
 steps:
-  - actions/checkout@v4
-  - actions/setup-dotnet@v4 (dotnet-version: 10.0.x)
+  - actions/checkout
+  - actions/setup-dotnet (dotnet-version: 10.0.x)
   - dotnet restore Deskbridge.sln
   - dotnet build Deskbridge.sln --configuration Release --no-restore
-  - dotnet test --filter "Category!=UAT&Category!=Slow"
+  - dotnet test -- --filter-not-trait "Category=UAT" --filter-not-trait "Category=Slow" --report-xunit-trx
   - dotnet publish --runtime win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
@@ -991,12 +878,12 @@ fi
 
 Release steps:
 1. Publish with version from tag
-2. Install `vpk` dotnet tool
+2. Install the `vpk` dotnet tool, in the version of the Velopack package
 3. Download previous release (for delta updates, `continue-on-error: true`)
 4. `vpk pack` with channel flag
 5. `vpk upload github` with `--publish` flag
 
-### 11.3 Dependency Vulnerability Management
+### 11.4 Dependency Vulnerability Management
 
 Dependabot is configured (`.github/dependabot.yml`) with two ecosystems:
 
@@ -1007,7 +894,7 @@ Dependabot is configured (`.github/dependabot.yml`) with two ecosystems:
 
 | Severity | Response | Human review required |
 |----------|----------|----------------------|
-| Patch/minor updates | Auto-merge after CI passes (dependabot-automerge.yml) | No |
+| Patch/minor updates | Auto-merge after CI passes (dependabot-automerge.yml). Needs *Allow auto-merge* and a rule for `main` that requires the build; without them the pull request waits | No |
 | Major updates | PR opened, awaits manual review | Yes |
 | Security advisories | Dependabot alert raised, security update PR opened | Yes (triaged) |
 | Malware advisories | Immediate alert via GitHub security notifications | Yes |
@@ -1019,7 +906,7 @@ Dependabot is configured (`.github/dependabot.yml`) with two ecosystems:
 - Grouped security updates — bundles related fixes into single PRs
 - Malware detection — flags dependencies with known malware advisories
 
-All dependency updates flow through the CI pipeline (build + 548 tests) before merge. Major version bumps require manual review to assess breaking changes against the RDP ActiveX interop layer and WPF-UI control templates, which are the most sensitive integration surfaces.
+All dependency updates flow through the CI pipeline (build and tests) before merge. Major version bumps require manual review to assess breaking changes against the RDP ActiveX interop layer and WPF-UI control templates, which are the most sensitive integration surfaces.
 
 ---
 
@@ -1027,9 +914,8 @@ All dependency updates flow through the CI pipeline (build + 548 tests) before m
 
 ### 12.1 Test Metrics
 
-- **473 test methods** across **59 test files**
 - Frameworks: xunit.v3 3.2.*, FluentAssertions 8.9.*, NSubstitute 5.3.*
-- CI filter: `Category!=UAT&Category!=Slow` (excludes manual verification and long-running tests)
+- CI leaves out the traits `Category=UAT` (manual verification) and `Category=Slow`
 
 ### 12.2 Test Categories
 
@@ -1048,13 +934,20 @@ All dependency updates flow through the CI pipeline (build + 548 tests) before m
 | Tabs | `Tabs/` | `TabHostManagerTests` (15 tests), `TabHostManagerLruTests` |
 | ViewModels | `ViewModels/` | `TabItemViewModelTests` (20 tests), `ReconnectOverlayViewModelTests` |
 | Controls | `Controls/` | `PinInputControlTests` (10 tests) |
-| Smoke | `Smoke/` | `RdpHostControlSmokeTests` (4 tests, likely Category=Slow or UAT) |
+| Smoke | `Smoke/` | `RdpHostControlSmokeTests` (the real RDP control) |
+| Real window | `Deskbridge.UiTests` | `LockScreenTests`, `SessionTests`, `ListTests`, `AppTests` |
 
-### 12.3 Source-Grep Structural Tests
+### 12.3 Tests of the Real Window
+
+`Deskbridge.UiTests` starts the app with its real services and window. Only what reaches outside is replaced: the RDP control (`FakeServer`, whose sessions can be dropped with any reason), Windows Credential Manager, the password file and the data folder. Tests find things by the text on them and give input through WPF's input events. WPF allows one application per process, so these tests have a project of their own and run one after the other.
+
+`tools/smoke-test.ps1` starts the built program for a few seconds and fails if it closes by itself or logs an error.
+
+### 12.4 Composition Tests
 
 `DiCompositionTests` (14 tests) validates the DI container composition by verifying that all expected singletons and transients resolve without exception. This catches missing registrations, circular dependencies, and factory lambda errors at test time rather than runtime.
 
-### 12.4 TempDirScope Isolation Pattern
+### 12.5 TempDirScope Isolation Pattern
 
 File-system-touching tests use `TempDirScope`, a disposable helper that creates a unique temporary directory per test and cleans it up on disposal:
 
@@ -1066,7 +959,7 @@ var service = new MasterPasswordService(scope.Path);
 
 Used by: `MasterPasswordServiceTests`, `WindowStateServiceTests`, `SerilogConfigTests`, `AuditLoggerTests`.
 
-### 12.5 Key Test Patterns
+### 12.6 Key Test Patterns
 
 - **Security tests:** `PasswordLeakTests` verifies that passwords do not appear in log output (Serilog redaction). `MasterPasswordServiceTests` includes a stopwatch assertion (Test 10) enforcing that 600,000 PBKDF2 iterations take at least 100 ms.
 - **RDP tests:** `SitingGuardTests` verifies that `AxSiting.SiteAndConfigure` throws `InvalidOperationException` with "not sited" when the handle is zero. `ErrorIsolationTests` verifies COM exception handling paths.
@@ -1106,7 +999,7 @@ Deskbridge does not read from or write to the Windows Registry. No Group Policy 
 | Path | Contents | Sensitive? |
 | --- | --- | --- |
 | `%AppData%\Deskbridge\connections.json` | Connection metadata (hostnames, usernames, folders, display settings) | No passwords |
-| `%AppData%\Deskbridge\settings.json` | Window position, sidebar state, timeouts, update channel | No secrets |
+| `%AppData%\Deskbridge\settings.json` | Window position and preferences | No secrets |
 | `%AppData%\Deskbridge\auth.json` | PBKDF2 hash envelope | Hash only, no plaintext |
 | `%AppData%\Deskbridge\logs\` | Serilog rolling files | Redacted (no passwords) |
 | `%AppData%\Deskbridge\audit-YYYY-MM.jsonl` | Audit trail | Event types + usernames, no passwords |
@@ -1151,4 +1044,4 @@ Central package management via `Directory.Packages.props` with floating patch ve
 
 ### 13.8 Session Limits
 
-Each Deskbridge instance supports approximately 15-20 simultaneous RDP sessions. This is a practical limit imposed by GDI handle consumption, not a licensing or configuration restriction. A Snackbar warning is displayed when approaching this limit. Inactive tabs reduce consumption with `BitmapPeristence = 0` and `CachePersistenceActive = 0`.
+Each Deskbridge instance supports approximately 15-20 simultaneous RDP sessions. This is a practical limit imposed by GDI handle consumption, not a licensing or configuration restriction. A warning appears when more sessions are open than the limit in Settings (15 by default). Inactive tabs reduce consumption with `BitmapPeristence = 0` and `CachePersistenceActive = 0`.
