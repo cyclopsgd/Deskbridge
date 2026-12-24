@@ -322,7 +322,7 @@ public sealed class JsonConnectionStore : IConnectionStore
             if (_savingBlocked is not null) throw new IOException(_savingBlocked);
             change();
             var json = JsonSerializer.Serialize(_data, _jsonOptions);
-            WriteAtomically(json);
+            Write(json);
             _committed = json;
         }
         catch
@@ -332,7 +332,7 @@ public sealed class JsonConnectionStore : IConnectionStore
         }
     }
 
-    private void WriteAtomically(string json)
+    private void Write(string json)
     {
         var directory = Path.GetDirectoryName(_filePath);
         if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
@@ -340,13 +340,6 @@ public sealed class JsonConnectionStore : IConnectionStore
             Directory.CreateDirectory(directory);
         }
 
-        var tmpPath = _filePath + ".tmp";
-        using (var stream = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            using (var writer = new StreamWriter(stream, Encoding.UTF8, leaveOpen: true)) writer.Write(json);
-            // On the disk before the rename, or a power cut can leave an empty file under the real name.
-            stream.Flush(flushToDisk: true);
-        }
-        File.Move(tmpPath, _filePath, overwrite: true);
+        AtomicFile.Write(_filePath, json, Encoding.UTF8);
     }
 }

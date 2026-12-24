@@ -10,6 +10,7 @@ global using Deskbridge.Dialogs;
 global using Deskbridge.Services;
 global using Deskbridge.UiTests.Harness;
 global using Deskbridge.ViewModels;
+global using Deskbridge.Views;
 global using FluentAssertions;
 global using NSubstitute;
 global using Xunit;

@@ -45,6 +45,10 @@ internal sealed class Ui
         return store;
     }
 
+    /// <summary>What is in the settings file right now.</summary>
+    public AppSettings SettingsOnDisk() =>
+        new WindowStateService(Path.Combine(Folder, "settings.json")).LoadAsync().GetAwaiter().GetResult();
+
     /// <summary>What a test wants different before the window opens.</summary>
     public sealed class Options
     {
@@ -102,6 +106,7 @@ internal sealed class Ui
         {
             await window.Dispatcher.InvokeAsync(window.Close);
             await Until(() => !window.IsLoaded || PresentationSource.FromVisual(window) is null, "the window to close");
+            server.Sessions.Should().OnlyContain(s => s.IsDisposed, "closing the app ends every session");
             await ui.Get<AuditTrail>().FlushAsync(TimeSpan.FromSeconds(5));
             await ui.Services.DisposeAsync();
             Directory.Delete(folder, recursive: true);
@@ -137,6 +142,24 @@ internal sealed class Ui
         await Until(() => Server.Sessions.Any(s => s.ConnectionId == connection.Id && s.IsConnected), $"{name} to connect");
         await Settle();
         return Server.Sessions.Last(s => s.ConnectionId == connection.Id);
+    }
+
+    /// <summary>The sessions a person can see right now.</summary>
+    public IEnumerable<string> Visible() => Server.Sessions.Where(s => s.IsOnScreen).Select(s => s.Context!.Connection.Name);
+
+    public async Task Lock()
+    {
+        Bus.Publish(new AppLockedEvent(LockReason.Timeout));
+        await Settle();
+    }
+
+    /// <summary>Types the app password on the lock screen and presses the button.</summary>
+    public async Task Unlock(string password)
+    {
+        var screen = Find<LockScreenView>(Window).Single();
+        Find<Wpf.Ui.Controls.PasswordBox>(screen).First(f => f.IsVisible).Password = password;
+        await Click("Unlock", screen);
+        await Settle();
     }
 
     // ------------------------------------------------------------------ finding
@@ -180,6 +203,10 @@ internal sealed class Ui
                 $"No visible {typeof(T).Name} called \"{name}\". There are: {string.Join(", ", all.Select(e => $"\"{Labels(e).FirstOrDefault()}\""))}");
     }
 
+    /// <summary>The control with this name in the XAML, for the fields that have a label next to them.</summary>
+    public T Field<T>(string xamlName) where T : FrameworkElement =>
+        Find<T>(Window).First(e => e.Name == xamlName && e.IsVisible);
+
     private static IEnumerable<string> Labels(FrameworkElement e)
     {
         if (AutomationProperties.GetName(e) is { Length: > 0 } name) yield return name;
@@ -221,6 +248,9 @@ internal sealed class Ui
             args.RoutedEvent = Keyboard.KeyDownEvent;
             target.RaiseEvent(args);
         }
+        // Enter and Esc that nothing used press the default and the cancel button.
+        if (!args.Handled && modifiers == ModifierKeys.None && key is Key.Enter or Key.Escape)
+            args.Handled = AccessKeyManager.ProcessKey(source, key == Key.Enter ? "\r" : "\u001B", isMultiple: false);
         await Settle();
         return args.Handled;
     }

@@ -1,5 +1,10 @@
 using System.Runtime.ExceptionServices;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
+
+// There is one application, so two tests can never run at the same time.
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
 
 namespace Deskbridge.UiTests.Harness;
 
@@ -17,6 +22,8 @@ internal static class TestThread
         using var ready = new ManualResetEventSlim();
         var thread = new Thread(() =>
         {
+            // The same result on every machine, whatever graphics card and driver it has.
+            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
             app = new App(startsItself: false) { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.InitializeComponent();
             Deskbridge.App.ApplyTheme();

@@ -280,12 +280,6 @@ public sealed class MasterPasswordService : IMasterPasswordService
     private void WriteAuthFileAtomically(AuthFile auth)
     {
         var json = JsonSerializer.Serialize(auth, AuthJsonContext.Default.AuthFile);
-        var bomless = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        var tmp = _filePath + ".tmp";
-
-        // Same atomic tmp-rename pattern as JsonConnectionStore / WindowStateService:
-        // a kill-9 between WriteAllText and Move leaves the destination untouched.
-        File.WriteAllText(tmp, json, bomless);
-        File.Move(tmp, _filePath, overwrite: true);
+        AtomicFile.Write(_filePath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 }

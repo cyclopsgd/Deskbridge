@@ -127,12 +127,6 @@ public sealed class WindowStateService : IWindowStateService
 
         // UTF-8 without BOM — same convention as JsonConnectionStore.
         var bomless = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        var tmp = _path + ".tmp";
-
-        await File.WriteAllTextAsync(tmp, json, bomless, cancellationToken).ConfigureAwait(false);
-
-        // Atomic rename on NTFS — survives a kill-9 between WriteAllText and Move without
-        // corrupting the destination file. JsonConnectionStore precedent.
-        File.Move(tmp, _path, overwrite: true);
+        await Task.Run(() => AtomicFile.Write(_path, json, bomless), cancellationToken).ConfigureAwait(false);
     }
 }

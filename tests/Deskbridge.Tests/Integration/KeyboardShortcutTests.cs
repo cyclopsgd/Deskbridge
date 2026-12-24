@@ -30,7 +30,9 @@ public sealed class KeyboardShortcutTests
 {
     // ----------------------------------------------------------------- helpers
 
-    private static MainWindowViewModel BuildVm(
+    private readonly Deskbridge.Services.IDialogCoordinator _dialogs = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
+
+    private MainWindowViewModel BuildVm(
         out ITabHostManager tabHostManager,
         out IEventBus bus,
         out IConnectionStore store,
@@ -41,9 +43,11 @@ public sealed class KeyboardShortcutTests
         var connectionStore = Substitute.For<IConnectionStore>();
         var connectionQuery = Substitute.For<IConnectionQuery>();
         var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
+        var contentDialogService = _dialogs;
         var snackbarService = Substitute.For<ISnackbarService>();
         var serviceProvider = Substitute.For<IServiceProvider>();
+        serviceProvider.GetService(typeof(ConnectionEditorViewModel))
+            .Returns(new ConnectionEditorViewModel(connectionStore, credentialService));
         bus = new EventBus();  // real bus so we can assert Publish-end-to-end
         tabHostManager = Substitute.For<ITabHostManager>();
         store = connectionStore;
@@ -331,34 +335,17 @@ public sealed class KeyboardShortcutTests
         handled.Should().BeTrue();
     }
 
-    [Fact]
-    public void CtrlN_IsHandled_InvokesNewConnectionCommand_OnConnectionTree()
+    [Theory]
+    [InlineData(Key.N)]  // the editor for a new connection
+    [InlineData(Key.T)]  // Quick Connect
+    public void CtrlN_AndCtrlT_OpenTheirDialog(Key key)
     {
-        // CMD-04: Ctrl+N delegates to ConnectionTreeViewModel.NewConnectionCommand
-        // (same command the palette's New Connection entry calls).
-        // NewConnectionCommand is a [RelayCommand]-generated AsyncRelayCommand; we
-        // can't spy directly without reflection, so we assert the router returns true
-        // and the underlying ConnectionTree property is untouched / not null (the
-        // command is resolvable for execution).
+        // CMD-04. Which dialog it is gets checked in the UI tests, in the real window.
         var vm = BuildVm(out _, out _, out _, initialTabs: 0);
 
-        var handled = KeyboardShortcutRouter.TryRoute(vm, Key.N, ModifierKeys.Control);
+        KeyboardShortcutRouter.TryRoute(vm, key, ModifierKeys.Control).Should().BeTrue();
 
-        handled.Should().BeTrue();
-        vm.ConnectionTree.Should().NotBeNull();
-        vm.ConnectionTree.NewConnectionCommand.Should().NotBeNull();
-    }
-
-    [Fact]
-    public void CtrlT_NoShift_IsHandled_InvokesQuickConnect()
-    {
-        // CMD-04: plain Ctrl+T (no Shift) is Quick Connect. Ctrl+Shift+T remains
-        // Phase 5's ReopenLastClosed — verified by the existing test above.
-        var vm = BuildVm(out _, out _, out _, initialTabs: 0);
-
-        var handled = KeyboardShortcutRouter.TryRoute(vm, Key.T, ModifierKeys.Control);
-
-        handled.Should().BeTrue();
+        _dialogs.ReceivedWithAnyArgs(1).TryShowAsync(default!);
     }
 
     [Fact]
