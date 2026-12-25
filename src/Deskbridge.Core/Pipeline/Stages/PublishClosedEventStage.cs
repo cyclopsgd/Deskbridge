@@ -14,7 +14,7 @@ public sealed class PublishClosedEventStage(IEventBus bus) : IDisconnectPipeline
 
     public Task<PipelineResult> ExecuteAsync(DisconnectContext ctx)
     {
-        bus.Publish(new ConnectionClosedEvent(ctx.Connection, ctx.Reason));
+        bus.Publish(new ConnectionClosedEvent(ctx.Connection, ctx.Reason, ctx.Host));
         return Task.FromResult(new PipelineResult(true));
     }
 }

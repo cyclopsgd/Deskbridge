@@ -33,7 +33,7 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
     /// <summary>D-09: fallback threshold when no IWindowStateService is injected.</summary>
     private const int DefaultGdiWarningThreshold = 15;
 
-    private readonly int _gdiWarningThreshold;
+    private int _gdiWarningThreshold;
 
     /// <summary>D-16: bounded LRU for Ctrl+Shift+T reopen-last-closed.</summary>
     public const int LastClosedLruCapacity = 10;
@@ -49,6 +49,10 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
     private readonly ISnackbarService _snackbar;
     private readonly Dispatcher _dispatcher;
     private readonly ILogger<TabHostManager> _logger;
+
+    // Disconnects still running for tabs that are already gone from the screen. App exit waits
+    // for these too; otherwise the process ends in the middle of a session's clean-up.
+    private readonly HashSet<Task> _closing = new();
 
     private Guid? _activeId;
     private bool _warned15;
@@ -77,6 +81,12 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
         _coordinator.HostMounted += OnHostMounted;
         _coordinator.HostUnmounted += OnHostUnmounted;
         _coordinator.ReconnectOverlayRequested += OnReconnectOverlayRequested;
+        _coordinator.SessionEnded += OnSessionEnded;
+        _bus.Subscribe<BulkOperationsSettingsChangedEvent>(this, e =>
+        {
+            _gdiWarningThreshold = e.BulkOperations.GdiWarningThreshold;
+            _warned15 = _gdiWarningThreshold > 0 && _hosts.Count >= _gdiWarningThreshold;
+        });
         _bus.Subscribe<HostCreatedEvent>(this, OnHostCreated);
         _bus.Subscribe<ConnectionEstablishedEvent>(this, OnConnectionEstablished);
     }
@@ -118,6 +128,21 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
         _bus.Publish(new TabSwitchedEvent(previous, connectionId));
     }
 
+    public void ShowNone()
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.Invoke(ShowNone);
+            return;
+        }
+        if (_activeId is null) return;
+
+        var previous = _activeId;
+        _activeId = null;
+        _bus.Publish(new TabSwitchedEvent(previous, Guid.Empty));
+    }
+
     public Task CloseTabAsync(Guid connectionId)
     {
         if (_disposed) return Task.CompletedTask;
@@ -126,11 +151,6 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
             return _dispatcher.InvokeAsync(() => CloseTabAsync(connectionId)).Task.Unwrap();
         }
 
-        // Q2 (Phase 5): cancel the reconnect backoff loop BEFORE everything else so
-        // RdpReconnectCoordinator.RunAsync cannot fire ConnectAsync against a host that
-        // is about to be disposed. See IConnectionCoordinator.CancelReconnect XML doc.
-        _coordinator.CancelReconnect(connectionId);
-
         // Hotfix (2026-04-14): user-initiated tab close must be instant from the UI
         // perspective. Phase 4's IDisconnectPipeline waits up to 30s for OnDisconnected
         // before disposing, which made mis-clicks while Connecting look like the close
@@ -138,13 +158,7 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
         // disconnect so the tab disappears before the pipeline completes. D-08 app-
         // shutdown teardown (CloseAllAsync) still awaits sequentially to preserve the
         // 20-cycle GDI baseline.
-        var removed = DoVisualClose(connectionId);
-        if (removed is null) return Task.CompletedTask;
-
-        // Fire-and-forget: the async method runs synchronously up to its first await,
-        // so DisconnectAsync IS called before this returns (tests rely on this). The
-        // rest of the pipeline runs without blocking the caller.
-        _ = RunDisconnectAsync(removed.Value.Model, removed.Value.Host);
+        CloseInBackground(connectionId);
         return Task.CompletedTask;
     }
 
@@ -159,14 +173,40 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
 
         // Pitfall 4: snapshot the keys before iterating — user-initiated close path so
         // each tab uses the fire-and-forget disconnect (same UX as CloseTabAsync).
+        SwitchTo(keepConnectionId);
         var targets = _hosts.Keys.Where(k => k != keepConnectionId).ToList();
-        foreach (var id in targets)
-        {
-            _coordinator.CancelReconnect(id);
-            var removed = DoVisualClose(id);
-            if (removed is null) continue;
-            _ = RunDisconnectAsync(removed.Value.Model, removed.Value.Host);
-        }
+        foreach (var id in targets) CloseInBackground(id);
+    }
+
+    /// <summary>
+    /// Takes the tab off the screen now and ends its session in the background. The async method
+    /// runs synchronously up to its first await, so the disconnect HAS been asked for by the time
+    /// this returns.
+    /// </summary>
+    private void CloseInBackground(Guid connectionId)
+    {
+        var removed = TakeDown(connectionId);
+        if (removed is null) return;
+
+        var closing = RunDisconnectAsync(removed.Value.Model, removed.Value.Host);
+        if (closing.IsCompleted) return;
+        _closing.Add(closing);
+        _ = closing.ContinueWith(
+            t => _dispatcher.InvokeAsync(() => _closing.Remove(t)),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Stops any reconnect first, so it cannot connect a host that is about to be disposed, then
+    /// takes the host over from the coordinator, so the connection can be opened again at once.
+    /// </summary>
+    private (ConnectionModel? Model, IProtocolHost Host)? TakeDown(Guid connectionId)
+    {
+        _coordinator.CancelReconnect(connectionId);
+        _coordinator.ReleaseHost(connectionId);
+        return DoVisualClose(connectionId);
     }
 
     public async Task CloseAllAsync()
@@ -182,14 +222,21 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
         // ordering from RDP-ACTIVEX-PITFALLS §3 is preserved and the 20-cycle GDI
         // baseline survives app close. This is different from user-initiated close
         // (CloseTabAsync / CloseOthersAsync), which fire-and-forget for UI snappiness.
-        var targets = _hosts.Keys.ToList();
-        foreach (var id in targets)
+        //
+        // All tabs leave the screen first, so one slow server does not hold up the rest. The
+        // active tab goes last: closing it earlier would switch to, and briefly show, every
+        // other session on its way out.
+        var closing = _hosts.Keys.OrderBy(id => id == _activeId).ToList()
+            .Select(TakeDown)
+            .OfType<(ConnectionModel? Model, IProtocolHost Host)>()
+            .ToList();
+        foreach (var (model, host) in closing)
         {
-            _coordinator.CancelReconnect(id);
-            var removed = DoVisualClose(id);
-            if (removed is null) continue;
-            await RunDisconnectAsync(removed.Value.Model, removed.Value.Host);
+            await RunDisconnectAsync(model, host);
         }
+
+        // Tabs the person closed a moment ago may still be disconnecting.
+        await Task.WhenAll(_closing.ToList());
     }
 
     /// <summary>
@@ -324,6 +371,9 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
             return;
         }
 
+        // The coordinator already threw this host away because the connection has a live one.
+        if (evt.Rejected) return;
+
         // Hotfix (2026-04-14): idempotency guard. HostCreatedEvent fires on the INITIAL
         // connect AND on every reconnect attempt (D-04 "dispose + recreate host per
         // attempt"). Without this guard, each reconnect cycle re-publishes TabOpenedEvent,
@@ -409,28 +459,25 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
         }
 
         var id = host.ConnectionId;
-        if (!_hosts.Remove(id)) return;  // Already removed (double-fire guard)
-        _connections.Remove(id);
-
-        // D-09 re-arm: allow a future 14→15 crossing to warn again.
-        if (_gdiWarningThreshold > 0 && _hosts.Count < _gdiWarningThreshold) _warned15 = false;
-
-        // D-16: push to LRU with dedupe.
-        PushLru(id);
-
-        _bus.Publish(new TabClosedEvent(id));
-
-        // Auto-activate a neighbor if the closed tab was active (mRemoteNG UX).
-        // When _hosts.Count == 0 the neighbor is "no tab" — ActiveId becomes null and
-        // subscribers treat Guid.Empty in TabSwitchedEvent as "no active tab".
-        if (_activeId == id)
-        {
-            var next = _hosts.Keys.LastOrDefault();  // Last-added = right-most tab
-            var previous = _activeId;
-            _activeId = next == Guid.Empty ? null : next;
-            _bus.Publish(new TabSwitchedEvent(previous, _activeId ?? Guid.Empty));
-        }
+        // Already removed, or an older session of a connection that has since been opened again.
+        if (!_hosts.TryGetValue(id, out var current) || !ReferenceEquals(current, host)) return;
+        CloseTabWithoutHost(id);
     }
+
+    /// <summary>The person closed the reconnect overlay: the session is gone, only the tab is left.</summary>
+    private void OnSessionEnded(object? sender, Guid connectionId)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.Invoke(() => OnSessionEnded(sender, connectionId));
+            return;
+        }
+        CloseTabWithoutHost(connectionId);
+    }
+
+    /// <summary>Closes the tab of a session whose host the coordinator is already cleaning up.</summary>
+    private void CloseTabWithoutHost(Guid connectionId) => _ = DoVisualClose(connectionId);
 
     private void OnReconnectOverlayRequested(object? sender, ReconnectUiRequest req)
     {
@@ -500,6 +547,7 @@ public sealed class TabHostManager : ITabHostManager, IDisposable
         try { _coordinator.HostMounted -= OnHostMounted; } catch { /* best-effort */ }
         try { _coordinator.HostUnmounted -= OnHostUnmounted; } catch { /* best-effort */ }
         try { _coordinator.ReconnectOverlayRequested -= OnReconnectOverlayRequested; } catch { /* best-effort */ }
+        try { _coordinator.SessionEnded -= OnSessionEnded; } catch { /* best-effort */ }
         try { _bus.Unsubscribe<HostCreatedEvent>(this); } catch { /* best-effort */ }
         try { _bus.Unsubscribe<ConnectionEstablishedEvent>(this); } catch { /* best-effort */ }
 

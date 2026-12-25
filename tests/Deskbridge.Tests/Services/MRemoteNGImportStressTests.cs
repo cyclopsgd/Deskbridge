@@ -61,7 +61,7 @@ public sealed class MRemoteNGImportStressTests
             CheckedNodes: parseResult.RootNodes,
             ExistingConnections: Array.Empty<ConnectionModel>(),
             ExistingGroups: Array.Empty<ConnectionGroup>(),
-            Resolutions: Array.Empty<DuplicateResolution>());
+            Duplicates: DuplicateAction.Skip);
 
         ImportPrepareResult result;
         try
@@ -124,7 +124,7 @@ public sealed class MRemoteNGImportStressTests
             parseResult.RootNodes,
             Array.Empty<ConnectionModel>(),
             Array.Empty<ConnectionGroup>(),
-            Array.Empty<DuplicateResolution>());
+            DuplicateAction.Skip);
 
         // No SyncContext → IProgress.Report runs inline. This proves the executor
         // does not try to marshal to a UI thread (which would deadlock or throw

@@ -1,8 +1,8 @@
 using System.Windows.Threading;
 using Deskbridge.Dialogs;
+using Deskbridge.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
-using Wpf.Ui;
 
 namespace Deskbridge;
 
@@ -122,21 +122,15 @@ public static class CrashHandler
         }
     }
 
+    private static bool _isDialogPending;
+
     /// <summary>
-    /// Plan 06-04 (LOG-04, D-11) real CrashDialog UI. Marshals to the WPF UI
-    /// dispatcher (the dispatcher hook fires on the UI thread, but AppDomain /
-    /// TaskScheduler hooks can fire from anywhere), resolves
-    /// <see cref="IContentDialogService"/> from the app's DI container, and
-    /// shows a <see cref="CrashDialog"/>. Returns <c>true</c> when the dialog
-    /// opened so the dispatcher hook can set <c>e.Handled = true</c> and the
-    /// app survives; <c>false</c> on any failure in the marshal / dialog path
-    /// so the caller can fall back to logging + exit.
+    /// Plan 06-04 (LOG-04, D-11): shows a <see cref="CrashDialog"/> once no other dialog is open
+    /// and the app is unlocked. Errors tend to come in series; while one is waiting or on screen,
+    /// further ones are only logged. Returns <c>true</c> when the dispatcher hook can set
+    /// <c>e.Handled</c> and the app goes on; <c>false</c> before there is a window to show it in.
     /// </summary>
-    /// <remarks>
-    /// A11: Velopack restart is NOT used — <see cref="CrashDialog"/> uses a plain
-    /// <c>Process.Start(MainModule.FileName)</c>, sufficient for the v1 flow.
-    /// </remarks>
-    private static bool TryShowCrashDialog(Exception ex)
+    internal static bool TryShowCrashDialog(Exception ex)
     {
         try
         {
@@ -159,19 +153,13 @@ public static class CrashHandler
                         return;
                     }
 
-                    var dialogService = app.Services?.GetService<IContentDialogService>();
-                    if (dialogService is null)
+                    if (app.Services?.GetService<IDialogCoordinator>() is not { } dialogs || app.MainWindow is null)
                     {
-                        Log.Warning("CrashHandler: IContentDialogService not available — dialog not shown");
+                        Log.Warning("CrashHandler: no window yet — dialog not shown");
                         return;
                     }
 
-                    var dialog = new CrashDialog(ex, dialogService);
-                    // Fire-and-forget ShowAsync — the Task completes when the user clicks
-                    // Restart (ContentDialogButton.Close). Copy Details cancels the close so
-                    // the user can paste + then click Restart. We do NOT await because the
-                    // dispatcher hook must return before the dialog can render.
-                    _ = dialog.ShowAsync();
+                    if (!_isDialogPending) _ = ShowAsync(dialogs, ex);
                     shown = true;
                 }
                 catch (Exception inner)
@@ -185,6 +173,23 @@ public static class CrashHandler
         {
             Log.Error(outer, "Dispatcher.Invoke failed in TryShowCrashDialog");
             return false;
+        }
+    }
+
+    private static async Task ShowAsync(IDialogCoordinator dialogs, Exception ex)
+    {
+        _isDialogPending = true;
+        try
+        {
+            await dialogs.ShowWhenFreeAsync(host => new CrashDialog(ex, host));
+        }
+        catch (Exception inner)
+        {
+            Log.Error(inner, "CrashDialog itself failed to show");
+        }
+        finally
+        {
+            _isDialogPending = false;
         }
     }
 }

@@ -20,17 +20,17 @@ using Wpf.Ui.Extensions;
 namespace Deskbridge;
 
 /// <summary>
-/// Phase 6 Plan 06-04: implements <see cref="IHostContainerProvider"/> so
-/// <see cref="AppLockController"/> can snapshot+collapse every WFH child
-/// without a direct MainWindow reference (Pitfall 5 Option A).
+/// The app's only window. Also the <see cref="ILockScreen"/>, because the lock screen is a layer in
+/// this window and has to hide the sessions the window holds.
 /// </summary>
-public partial class MainWindow : FluentWindow, IHostContainerProvider
+public partial class MainWindow : FluentWindow, ILockScreen
 {
     private readonly IConnectionCoordinator _coordinator;
     private readonly AirspaceSwapper _airspace;
     private readonly ITabHostManager _tabHostManager;
     private readonly IEventBus _eventBus;
     private readonly IWindowStateService _windowState;
+    private readonly IDialogCoordinator _dialogs;
 
     /// <summary>Plan 06-03 Q6 gate: Ctrl+Shift+P is a no-op while the app is locked.</summary>
     private readonly IAppLockState _lockState;
@@ -41,14 +41,8 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
     /// <summary>Phase 6.1: factory for a fresh change password dialog per click.</summary>
     private readonly Func<ChangePasswordDialog>? _changePasswordFactory;
 
-    /// <summary>Phase 7 Plan 07-04: factory for a fresh import wizard dialog per click.</summary>
-    private Func<ImportWizardDialog>? _importWizardFactory;
-
     /// <summary>Phase 6.1: master password service for toggle confirmation.</summary>
     private IMasterPasswordService? _masterPasswordService;
-
-    /// <summary>Phase 6.1: stored for the disable-password confirmation dialog.</summary>
-    private IContentDialogService? _contentDialogService;
 
     /// <summary>
     /// Phase 6.1: set by App.OnStartup after AppLockController is resolved (it can't
@@ -57,9 +51,6 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
     /// toggle changes.
     /// </summary>
     internal AppLockController? LockController { get; set; }
-
-    /// <summary>Plan 06-03 CMD-01: idempotence guard so a held-down Ctrl+Shift+P doesn't stack dialogs.</summary>
-    private bool _paletteOpen;
 
     /// <summary>
     /// Phase 16 (STAB-03): debounce timer for dynamic resolution updates on window resize.
@@ -71,30 +62,18 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
     private System.Windows.WindowStyle _savedWindowStyle;
     private System.Windows.WindowState _savedWindowState;
 
-    /// <summary>
-    /// Phase 6 Plan 06-02 (NOTF-04): cached settings snapshot from OnSourceInitialized.
-    /// OnClosing builds the outgoing settings via <c>_loadedSettings with { Window = ... }</c>
-    /// so Security preferences from Plan 06-04 pass through untouched.
-    /// </summary>
-    private AppSettings _loadedSettings = new();
-
     /// <summary>Phase 9 (D-02): stored for card state save/load in OnSourceInitialized and TrySaveWindowState.</summary>
     private readonly Views.ConnectionTreeControl _connectionTreeControl;
 
 
-    // Phase 5 D-04: per-tab overlay dict keyed by ConnectionId. Replaces the Phase 4
-    // single-slot (_overlayControl, _overlayVm, _overlayAirspaceToken) fields. Each
-    // entry is scoped to ONE tab; rapid-successive drops on the same tab replace the
-    // entry (same pattern as Phase 4 CloseOverlay). Drops on different tabs do NOT
-    // interfere — each gets its own entry inside HostContainer.
-    // [CITED: audit A3] The AirspaceToken slot was removed: the dead host's WFH is
-    // now purged from HostContainer (and unregistered from the AirspaceSwapper) at
-    // overlay-request time, so there is no hidden-but-parented WFH left to restore.
-    private readonly Dictionary<Guid, (ReconnectOverlay Control, ReconnectOverlayViewModel Vm)> _overlays = new();
+    /// <summary>Holds the sessions and decides which one can be seen.</summary>
+    private readonly SessionViewport _sessions;
+
+    /// <summary>What had the keyboard when the app locked.</summary>
+    private IInputElement? _focusBeforeLock;
 
     public MainWindow(
         ViewModels.MainWindowViewModel viewModel,
-        ISnackbarService snackbarService,
         IContentDialogService contentDialogService,
         Views.ConnectionTreeControl connectionTreeControl,
         IConnectionCoordinator coordinator,
@@ -104,17 +83,13 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         IWindowStateService windowState,
         IAppLockState lockState,
         Func<CommandPaletteDialog> paletteFactory,
+        IDialogCoordinator dialogs,
         Func<ChangePasswordDialog>? changePasswordFactory = null,
         IMasterPasswordService? masterPasswordService = null)
     {
         DataContext = viewModel;
         InitializeComponent();
 
-        // Audit A1: SnackbarPresenter now lives inside OverlayPopup (top-level HWND
-        // above the RDP viewport's airspace — see MainWindow.xaml comment). The
-        // x:Name field is still connected by InitializeComponent (XAML namescope
-        // registration covers Popup children), so this registration is unchanged.
-        snackbarService.SetSnackbarPresenter(SnackbarPresenter);
         contentDialogService.SetDialogHost(RootContentDialog);
 
         // Audit A1: overlay popup lifecycle + window tracking. A Popup's HWND does
@@ -134,58 +109,48 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         };
         LocationChanged += (_, _) => NudgeOverlayPopup();
         SizeChanged += (_, _) => NudgeOverlayPopup();
-        Activated += (_, _) => UpdateOverlayPopupVisibility();
+        Activated += (_, _) =>
+        {
+            UpdateOverlayPopupVisibility();
+            if (LockLayer.IsVisible) LockLayer.FocusInput();
+        };
         Deactivated += (_, _) => UpdateOverlayPopupVisibility();
 
-        // Place the connection tree control into the Connections panel
+        AppTitleBar.WndProcInvoked += OnTitleBarMessage;
+        SizeChanged += (_, e) => LimitSidePanel(e.NewSize.Width);
+
+        // Ready to type an address as soon as the app is open. When it opens locked, the lock
+        // screen takes the keyboard and gives it back to the box afterwards.
+        Loaded += (_, _) => FocusHomeBox();
+        viewModel.HomeBoxRequested += (_, _) => FocusHomeBox();
+
+        // Place the connection tree control into the side panel
         ConnectionsContent.Content = connectionTreeControl;
         _connectionTreeControl = connectionTreeControl;
 
         _coordinator = coordinator;
         _airspace = airspace;
+        _sessions = new SessionViewport(HostContainer, ViewportSnapshot, airspace);
         _tabHostManager = tabHostManager;
         _eventBus = eventBus;
         _windowState = windowState;
         _lockState = lockState;
         _paletteFactory = paletteFactory;
+        _dialogs = dialogs;
         _changePasswordFactory = changePasswordFactory;
         _masterPasswordService = masterPasswordService;
-        _contentDialogService = contentDialogService;
 
         _coordinator.HostMounted += OnHostMounted;
-        _coordinator.HostUnmounted += OnHostUnmounted;
+        _coordinator.HostUnmounted += OnHostGone;
+        _coordinator.HostDiscarded += OnHostGone;
         _coordinator.ReconnectOverlayRequested += OnReconnectOverlayRequested;
 
-        // Audit A1 follow-up (lock-screen info leak): OverlayPopup is a top-level
-        // HWND that renders ABOVE in-window ContentDialog scrims — an accepted
-        // trade-off for ordinary dialogs (see the OverlayPopup comment in
-        // MainWindow.xaml), but the LOCK overlay is also a ContentDialog, so toast
-        // text (hostnames) would stay readable while the app is locked. Close the
-        // popup for the lock's duration and restore on unlock via the single
-        // visibility authority. Toast state lives in the VM, so pending toasts
-        // reappear when the popup re-opens. MainWindow and IAppLockState are both
-        // app-lifetime singletons — no unsubscribe needed.
+        // Toasts live in a popup window of their own, which paints above the lock screen and can
+        // show server names. Closed first thing when the app locks; pending toasts come back after.
         _lockState.LockStateChanged += (_, _) =>
         {
-            if (Dispatcher.CheckAccess())
-            {
-                // Synchronous when already on the dispatcher (the lock flow is) so
-                // the popup is closed BEFORE the lock overlay dialog renders.
-                UpdateOverlayPopupVisibility();
-            }
-            else
-            {
-                // Defensive best-effort path: every current raiser is on the
-                // dispatcher (SessionLockService marshals via BeginInvoke, the
-                // idle timer is a DispatcherTimer, Ctrl+L/minimise are UI-thread
-                // flows), so this branch should never run. If a future raiser
-                // fires off-thread, InvokeAsync closes the popup as soon as the
-                // dispatcher pumps — NOT guaranteed to beat the lock dialog's
-                // render. A synchronous Invoke would restore that guarantee but
-                // risks deadlocking an unknown caller; best-effort is the safer
-                // trade.
-                Dispatcher.InvokeAsync(UpdateOverlayPopupVisibility);
-            }
+            if (Dispatcher.CheckAccess()) UpdateOverlayPopupVisibility();
+            else Dispatcher.InvokeAsync(UpdateOverlayPopupVisibility);
         };
 
         // Phase 6 Plan 06-03 (D-05): observe IsFullscreen changes so we can apply
@@ -193,21 +158,11 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         // actual window control into the VM.
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
 
-        // Phase 5: subscribe to TabSwitchedEvent so SetActiveHostVisibility can flip
-        // Visibility + IsEnabled across every HostContainer child by Tag correlation.
-        // TabHostManager (singleton, eager-resolved in App.OnStartup) publishes this
-        // event from HostMounted/OnHostUnmounted/SwitchTo.
-        _eventBus.Subscribe<TabSwitchedEvent>(this, OnTabSwitched);
-
-        // Hotfix (2026-04-14): also subscribe to TabClosedEvent for synchronous
-        // WFH removal. OnHostUnmounted is driven by the coordinator's
-        // ConnectionClosedEvent which now fires AFTER the background
-        // (fire-and-forget) disconnect pipeline completes — seconds later for
-        // unresponsive targets. Without a synchronous removal path, the closed
-        // WFH stays parented in HostContainer with its last-rendered frame
-        // showing through the viewport, blocking the "Ctrl+N to create" empty-
-        // state placeholder from being visible.
-        _eventBus.Subscribe<TabClosedEvent>(this, OnTabClosedSync);
+        // Both are published on this thread, synchronously. A closed tab's view has to go right
+        // away: ending its session can take seconds, and until then it would cover the empty state
+        // or the next tab.
+        _eventBus.Subscribe<TabSwitchedEvent>(this, e => Dispatcher.Invoke(() => _sessions.Activate(e.ActiveId)));
+        _eventBus.Subscribe<TabClosedEvent>(this, e => Dispatcher.Invoke(() => _sessions.RemoveConnection(e.ConnectionId)));
 
         // Phase 7 Plan 07-01 (UPD-02 / T-07-04): wire the update confirmation
         // dialog callback. After download completes, the VM invokes this to show
@@ -236,43 +191,32 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         // NOTF-04: hydrate window state from settings.json before the window renders.
         try
         {
-            _loadedSettings = _windowState.LoadAsync().GetAwaiter().GetResult();
-            var w = _loadedSettings.Window;
-            Left = w.X;
-            Top = w.Y;
-            Width = w.Width;
-            Height = w.Height;
-            if (w.IsMaximized)
-            {
-                WindowState = System.Windows.WindowState.Maximized;
-            }
+            var settings = _windowState.LoadAsync().GetAwaiter().GetResult();
+            var bounds = WindowPlacement.Fit(
+                settings.Window,
+                new Size(MinWidth, MinHeight),
+                new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+                    SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight),
+                SystemParameters.WorkArea);
+            Left = bounds.X;
+            Top = bounds.Y;
+            Width = bounds.Width;
+            Height = bounds.Height;
+            if (settings.Window.IsMaximized) WindowState = System.Windows.WindowState.Maximized;
 
-            // Plan 06-04 (SEC-03 / SEC-05): push the loaded Security section into
-            // the MainWindowViewModel so the settings-panel bindings render the
-            // persisted values on first open. Suppressed-persist flag in the VM
-            // ensures this initial apply doesn't round-trip a save.
-            if (DataContext is ViewModels.MainWindowViewModel vm)
-            {
-                vm.ApplySecuritySettings(_loadedSettings.Security);
-
-                // Phase 14 (UX-02): apply persisted text scale
-                var appearance = _loadedSettings.Appearance ?? AppearanceRecord.Default;
-                vm.ApplyAppearanceSettings(appearance);
-                vm.SetTextScaleCallback(ApplyTextScale);
-                ApplyTextScale(appearance.TextScale);
-
-                // Phase 18: apply bulk operations and uninstall settings
-                var bulkOps = _loadedSettings.BulkOperations ?? BulkOperationsRecord.Default;
-                vm.ApplyBulkOperationsSettings(bulkOps);
-
-                var uninstall = _loadedSettings.Uninstall ?? UninstallRecord.Default;
-                vm.ApplyUninstallSettings(uninstall);
-            }
+            // Applying does not save: these values just came from the file.
+            ViewModel.ApplySecuritySettings(settings.Security);
+            var appearance = settings.Appearance ?? AppearanceRecord.Default;
+            ViewModel.ApplyAppearanceSettings(appearance);
+            ViewModel.SetTextScaleCallback(ApplyTextScale);
+            ApplyTextScale(appearance.TextScale);
+            ViewModel.ApplyBulkOperationsSettings(settings.BulkOperations ?? BulkOperationsRecord.Default);
+            ViewModel.ApplyUninstallSettings(settings.Uninstall ?? UninstallRecord.Default);
+            ViewModel.ApplySidebar(settings.Window.SidebarOpen, settings.Window.SidebarWidth);
 
             // Phase 9 (D-02): apply persisted card expand/collapse state
-            var treeVm = _connectionTreeControl?.DataContext as ViewModels.ConnectionTreeViewModel;
-            treeVm?.ApplyPropertiesPanelSettings(
-                _loadedSettings.PropertiesPanel ?? PropertiesPanelRecord.Default);
+            (_connectionTreeControl?.DataContext as ViewModels.ConnectionTreeViewModel)?.ApplyPropertiesPanelSettings(
+                settings.PropertiesPanel ?? PropertiesPanelRecord.Default);
         }
         catch (Exception ex)
         {
@@ -287,14 +231,77 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         ViewportGrid.SizeChanged += OnViewportSizeChanged;
     }
 
+    // ----------------------------------------------------------- tabs, pages and the side panel
+
+    private const int WM_NCHITTEST = 0x0084;
+    private const nint HTCLIENT = 1;
+
     /// <summary>
-    /// Plan 06-04 (IHostContainerProvider): exposes the persistent HostContainer
-    /// Grid (MainWindow.xaml line 318) as the <see cref="IHostContainerProvider"/>
-    /// surface so <see cref="AppLockController"/> can snapshot + collapse every
-    /// WFH child on lock (Pitfall 5 Option A). Explicit interface implementation
-    /// avoids colliding with the XAML-generated <c>HostContainer</c> field.
+    /// The tabs lie over the title bar. Windows asks for every point there whether it is title bar,
+    /// which moves the window, or something to click on. WPF-UI answers "title bar" for all of it
+    /// except its own buttons, so say otherwise where there is a tab or a button of ours.
     /// </summary>
-    Panel IHostContainerProvider.HostContainer => HostContainer;
+    private void OnTitleBarMessage(object? sender, HwndProcEventArgs e)
+    {
+        if (e.Message != WM_NCHITTEST || !TabStrip.IsVisible) return;
+        var screen = new Point((short)(e.LParam & 0xFFFF), (short)((e.LParam >> 16) & 0xFFFF));
+        if (TabStrip.InputHitTest(TabStrip.PointFromScreen(screen)) is null) return;
+        e.ReturnValue = HTCLIENT;
+        e.Handled = true;
+    }
+
+    /// <summary>What a page or a session keeps of the window, however wide the list was made.</summary>
+    private const double MinPageWidth = 360;
+
+    private void LimitSidePanel(double windowWidth) =>
+        SidePanel.MaxWidth = Math.Max(MainWindowViewModel.MinSidebarWidth, windowWidth - MinPageWidth);
+
+    /// <summary>After the layout, because a page that was just shown can't take the keyboard yet.</summary>
+    private void FocusHomeBox() => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+    {
+        if (ViewModel.IsHomeShown && !_lockState.IsLocked && !_dialogs.IsBusy) HomePage.FocusBox();
+    });
+
+    // ----------------------------------------------------------- lock screen
+
+    bool ILockScreen.IsShowing => LockLayer.Visibility == Visibility.Visible;
+
+    void ILockScreen.Show(LockOverlayViewModel viewModel)
+    {
+        // Sessions first: they paint above everything in the window.
+        _airspace.SetLocked(true);
+        LockLayer.Attach(viewModel);
+        LockLayer.Visibility = Visibility.Visible;
+
+        // An open menu or drop-down is a window of its own, above the lock screen. Taking the
+        // mouse away closes it.
+        Mouse.Capture(null);
+
+        // Switching the shell off, rather than only covering it, also keeps Tab and Enter from
+        // reaching the buttons underneath. A dialog that was open stays open, and is still there
+        // with everything typed in it after unlocking.
+        _focusBeforeLock = Keyboard.FocusedElement;
+        ShellRoot.IsEnabled = false;
+        // The tabs have the names of servers on them, and the lock screen starts below the title
+        // bar. Hidden and not Collapsed, so that nothing underneath changes size.
+        TabStrip.Visibility = Visibility.Hidden;
+        RootContentDialog.Visibility = Visibility.Hidden;
+        LockLayer.FocusInput();
+    }
+
+    void ILockScreen.Hide()
+    {
+        if (LockLayer.Visibility != Visibility.Visible) return;
+        LockLayer.Visibility = Visibility.Collapsed;
+        LockLayer.Detach();
+        ShellRoot.IsEnabled = true;
+        TabStrip.Visibility = Visibility.Visible;
+        RootContentDialog.Visibility = Visibility.Visible;
+        _airspace.SetLocked(false);
+        if (_focusBeforeLock is UIElement { IsVisible: true } previous && previous != this) previous.Focus();
+        else FocusHomeBox();  // locked since the start: ready to type in, like without a password
+        _focusBeforeLock = null;
+    }
 
     /// <summary>
     /// Plan 06-04 (SEC-05 / D-19): minimise-to-lock. Fires when <see cref="Window.WindowState"/>
@@ -312,9 +319,12 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         // (Activated/Deactivated handle the background-app case).
         UpdateOverlayPopupVisibility();
 
-        if (WindowState != System.Windows.WindowState.Minimized) return;
-        if (DataContext is not ViewModels.MainWindowViewModel vm) return;
-        if (!vm.LockOnMinimise) return;
+        if (WindowState != System.Windows.WindowState.Minimized)
+        {
+            _stateBeforeMinimise = WindowState;
+            return;
+        }
+        if (!ViewModel.LockOnMinimise) return;
 
         _eventBus.Publish(new AppLockedEvent(LockReason.Minimise));
     }
@@ -389,7 +399,12 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         base.OnClosed(e);
     }
 
+    private System.Windows.WindowState _stateBeforeMinimise;
+
     private bool _shutdownInProgress;
+
+    /// <summary>Longest the window stays open waiting for sessions to end when the app is closed.</summary>
+    private static readonly TimeSpan CloseLimit = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// D-08 (Phase 5): sequential app-shutdown disconnect via <see cref="ITabHostManager.CloseAllAsync"/>.
@@ -424,6 +439,7 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         // invocation above is cheap (atomic tmp-rename); same-shape updates no-op visibly.
         TrySaveWindowState();
 
+        ViewModel.IsClosing = true;
         _shutdownInProgress = true;
         e.Cancel = true;  // cancel THIS close; we'll re-invoke Close() when disconnects finish
 
@@ -433,7 +449,9 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         {
             try
             {
-                await _tabHostManager.CloseAllAsync();
+                // Each session gets up to 30 seconds to end by itself. One dead server must not
+                // hold the whole app open, so the wait as a whole is limited as well.
+                await Task.WhenAny(_tabHostManager.CloseAllAsync(), Task.Delay(CloseLimit));
             }
             catch
             {
@@ -458,52 +476,30 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
     {
         try
         {
-            var vm = DataContext as ViewModels.MainWindowViewModel;
-            var sidebarOpen = vm?.IsPanelVisible ?? true;
-            var sidebarWidth = 240.0;  // Phase 2 fixed width — bind to VM in a future plan if the panel becomes resizable.
+            // Minimised and full screen both report a size that is not the window's own.
+            var state = ViewModel.IsFullscreen ? _savedWindowState
+                : WindowState == System.Windows.WindowState.Minimized ? _stateBeforeMinimise
+                : WindowState;
+            var bounds = WindowState == System.Windows.WindowState.Normal && !RestoreBounds.IsEmpty
+                ? new Rect(Left, Top, Width, Height)
+                : RestoreBounds;
+            if (bounds.IsEmpty) return;
 
-            var isMaximized = WindowState == System.Windows.WindowState.Maximized;
-            var x = isMaximized ? RestoreBounds.Left : Left;
-            var y = isMaximized ? RestoreBounds.Top : Top;
-            var w = isMaximized ? RestoreBounds.Width : Width;
-            var h = isMaximized ? RestoreBounds.Height : Height;
+            var window = new WindowStateRecord(
+                bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                IsMaximized: state == System.Windows.WindowState.Maximized,
+                SidebarOpen: ViewModel.IsPanelVisible,
+                SidebarWidth: ViewModel.SidebarWidth);
+            var cards = (_connectionTreeControl?.DataContext as ViewModels.ConnectionTreeViewModel)
+                ?.GetPropertiesPanelSettings();
 
-            // Plan 06-04 (SEC-03 / SEC-05): pick up the VM's current Security values
-            // (bindings may have mutated them since OnSourceInitialized). Fall back to
-            // the loaded record when the VM is missing or mid-teardown.
-            var security = vm?.CurrentSecuritySettings ?? _loadedSettings.Security;
-
-            // Phase 9 (D-02): capture card expand/collapse state from tree ViewModel
-            var treeVm = _connectionTreeControl?.DataContext as ViewModels.ConnectionTreeViewModel;
-            var propertiesPanel = treeVm?.GetPropertiesPanelSettings()
-                ?? _loadedSettings.PropertiesPanel
-                ?? PropertiesPanelRecord.Default;
-
-            // Phase 14 (UX-02): capture current text scale from ViewModel
-            var appearance = vm?.CurrentAppearanceSettings
-                ?? _loadedSettings.Appearance
-                ?? AppearanceRecord.Default;
-
-            // Phase 18: capture bulk operations and uninstall settings
-            var bulkOps = vm?.CurrentBulkOperationsSettings
-                ?? _loadedSettings.BulkOperations
-                ?? BulkOperationsRecord.Default;
-
-            var uninstallSettings = vm?.CurrentUninstallSettings
-                ?? _loadedSettings.Uninstall
-                ?? UninstallRecord.Default;
-
-            var updated = _loadedSettings with
+            // Everything else was saved when it was changed. Reading the file again here, rather
+            // than writing back what was loaded at start-up, keeps those changes.
+            _windowState.UpdateAsync(current => current with
             {
-                Window = new WindowStateRecord(x, y, w, h, isMaximized, sidebarOpen, sidebarWidth),
-                Security = security,
-                PropertiesPanel = propertiesPanel,
-                Appearance = appearance,
-                BulkOperations = bulkOps,
-                Uninstall = uninstallSettings,
-            };
-
-            _windowState.SaveAsync(updated).GetAwaiter().GetResult();
+                Window = window,
+                PropertiesPanel = cards ?? current.PropertiesPanel,
+            }).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
@@ -535,6 +531,7 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         Application.Current.Resources["DeskbridgeCardTitleFontSize"] = 16.0 + offset;
         Application.Current.Resources["DeskbridgeSubtitleFontSize"] = 20.0 + offset;
         Application.Current.Resources["DeskbridgeHintFontSize"] = 12.0 + offset;
+        Application.Current.Resources["DeskbridgePageTitleFontSize"] = 26.0 + offset;
     }
 
     /// <summary>
@@ -618,326 +615,82 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         var activeId = _tabHostManager.ActiveId;
         if (activeId is null) return;
         var host = _tabHostManager.GetHost(activeId.Value);
-        if (host is not RdpHostControl activeRdp) return;
+        if (host is not ISessionView view) return;
 
         var (w, h) = ViewportMeasurement.GetPhysicalPixelSize(ViewportGrid);
         var source = System.Windows.PresentationSource.FromVisual(ViewportGrid);
         var dpiPercent = source?.CompositionTarget is { } ct
             ? ViewportMeasurement.GetDpiPercent(ct.TransformToDevice.M11)
             : 100.0;
-        activeRdp.UpdateResolution(w, h, dpiPercent);
+        view.UpdateResolution(w, h, dpiPercent);
     }
 
     private void OnHostMounted(object? sender, IProtocolHost host)
     {
-        if (host is not RdpHostControl rdp) return;
+        if (host is not ISessionView view) return;
         Dispatcher.Invoke(() =>
         {
-            // A fresh host mounting for this connection means either a reconnect
-            // succeeded or a first open — close any OPEN overlay for THIS specific
-            // tab. Other tabs' overlays stay open (D-14 per-tab isolation).
-            CloseOverlayFor(host.ConnectionId);
+            _sessions.Mount(host.ConnectionId, host, view.Host);
 
-            // [CITED: audit A3] Defense in depth: purge any pre-existing WFH with
-            // this connection's Tag before parenting the fresh one. The primary
-            // cleanup is in OnReconnectOverlayRequested (dead host removed at
-            // overlay-request time); this backstop covers any path where that
-            // purge failed (e.g. the Host getter threw because the host was
-            // already disposed). Only SAME-Tag children are touched — the Phase 4
-            // WR-02 remove-ALL loop stays deleted (it contradicted "never
-            // re-parent" for other tabs' LIVE hosts). A same-Tag leftover is by
-            // construction a dead prior generation of this connection: the
-            // coordinator's OnHostCreated duplicate guard means a live host for
-            // this id would have prevented this mount entirely.
-            for (var i = HostContainer.Children.Count - 1; i >= 0; i--)
-            {
-                if (HostContainer.Children[i] is WindowsFormsHost stale &&
-                    stale.Tag is Guid staleId && staleId == host.ConnectionId)
-                {
-                    _airspace.UnregisterHost(stale);
-                    HostContainer.Children.RemoveAt(i);
-                }
-            }
-
-            // D-04 persistent container: add WFH to HostContainer ONCE. Tag
-            // correlates back to ConnectionId for tab switching and overlay
-            // routing.
-            rdp.Host.Tag = host.ConnectionId;
-            HostContainer.Children.Add(rdp.Host);
-
-            // Force synchronous layout so AxHost's HWND is realized BEFORE
-            // ConnectStage (coordinator raises HostMounted on HostCreatedEvent
-            // Order=200, ConnectStage is Order=300). UpdateLayout is blocking
-            // and does NOT pump the message queue.
-            HostContainer.UpdateLayout();
-
-            _airspace.RegisterHost(rdp.Host, ViewportSnapshot);
-
-            // STAB-03: Measure viewport physical pixels and pass to RdpHostControl
-            // so RdpConnectionConfigurator sets DesktopWidth/Height to match.
-            // Must happen AFTER UpdateLayout (so ViewportGrid has final dimensions)
-            // and BEFORE ConnectStage (Order=300) calls ConnectAsync.
+            // STAB-03: the session opens at the size of the viewport. Measured after Mount, which
+            // finished the layout, and before ConnectStage connects.
             var (vpWidth, vpHeight) = ViewportMeasurement.GetPhysicalPixelSize(ViewportGrid);
             var source = System.Windows.PresentationSource.FromVisual(ViewportGrid);
             var dpiPercent = source?.CompositionTarget is { } ct
                 ? ViewportMeasurement.GetDpiPercent(ct.TransformToDevice.M11)
                 : 100.0;
-            rdp.SetViewportDimensions(vpWidth, vpHeight, dpiPercent);
-
-            // TabHostManager's OnHostMounted handler runs via the same coordinator
-            // event and publishes TabSwitchedEvent(previous, thisHost). OnTabSwitched
-            // (below) then flips Visibility across every child of HostContainer so
-            // the just-mounted host becomes Visible and the prior active collapses.
+            view.SetViewportDimensions(vpWidth, vpHeight, dpiPercent);
         });
     }
 
-    /// <summary>
-    /// Phase 5 fire-and-forget close refactor (2026-04-14): WFH removal is now
-    /// owned by <see cref="OnTabClosedSync"/> which fires on the synchronous
-    /// <see cref="TabClosedEvent"/>. This handler only handles the
-    /// <see cref="AirspaceSwapper"/> bookkeeping that remains coupled to the
-    /// coordinator's lifecycle. The subscription stays live to prevent
-    /// event-handler leaks if the coordinator's internals change in a future
-    /// phase. No WFH removal here — that would race with OnTabClosedSync.
-    /// </summary>
-    private void OnHostUnmounted(object? sender, IProtocolHost host)
-    {
-        if (host is not RdpHostControl rdp) return;
-        Dispatcher.Invoke(() =>
-        {
-            _airspace.UnregisterHost(rdp.Host);
-        });
-    }
+    /// <summary>A session ended, or a reconnect attempt failed: its view has to go before it is disposed.</summary>
+    private void OnHostGone(object? sender, IProtocolHost host) =>
+        Dispatcher.Invoke(() => _sessions.Remove(host));
 
     /// <summary>
-    /// Phase 5: subscriber for <see cref="TabSwitchedEvent"/>. Marshals to the
-    /// UI dispatcher and calls <see cref="SetActiveHostVisibility"/> to flip the
-    /// Tag-keyed Visibility/IsEnabled flags across every child of HostContainer.
-    /// </summary>
-    private void OnTabSwitched(TabSwitchedEvent evt)
-    {
-        Dispatcher.Invoke(() => SetActiveHostVisibility(evt.ActiveId));
-    }
-
-    /// <summary>
-    /// D-04: Toggle Visibility + IsEnabled on every HostContainer child based on
-    /// the Tag-keyed correlation to <paramref name="activeId"/>. Exactly one
-    /// WindowsFormsHost ends up Visible + IsEnabled. ReconnectOverlay children
-    /// follow the same rule — their Visibility tracks the tab's active state.
-    ///
-    /// <para>IsEnabled is critical per WINFORMS-HOST-AIRSPACE line 397 — a
-    /// hidden WFH that stays IsEnabled=true can still capture keyboard input,
-    /// which would cause typed keys to leak into the wrong session.</para>
-    /// </summary>
-    private void SetActiveHostVisibility(Guid activeId)
-    {
-        WindowsFormsHost? outgoing = null;
-        WindowsFormsHost? incoming = null;
-
-        // Identify outgoing (currently visible) and incoming (target) hosts.
-        foreach (var child in HostContainer.Children)
-        {
-            if (child is WindowsFormsHost wfh && wfh.Tag is Guid id)
-            {
-                if (id == activeId)
-                    incoming = wfh;
-                else if (wfh.Visibility == Visibility.Visible)
-                    outgoing = wfh;
-            }
-        }
-
-        if (incoming is null) return;
-        if (outgoing == incoming) return;
-
-        // STAB-02: capture outgoing frame as bitmap overlay before hiding. This
-        // covers the single-frame black gap between the WPF layout pass completing
-        // and the incoming Win32 child HWND finishing its first WM_PAINT. The
-        // bitmap is shown on the shared ViewportSnapshot Image registered in
-        // AirspaceSwapper, which sits at the same Z-position as the HWND viewport.
-        bool snapshotTaken = false;
-        if (outgoing is not null)
-        {
-            snapshotTaken = _airspace.SnapshotSingleHost(outgoing);
-        }
-
-        // Apply visibility: exactly one WFH Visible + IsEnabled, all others Collapsed.
-        // Use Collapsed (not Hidden). AirspaceSwapper.WndProc documents that
-        // Hidden tears down the AxHost child HWND on some servers (e.g. xrdp),
-        // raising OnDisconnected with discReason=2 and ending the live RDP
-        // session. Collapsed removes the WFH from the layout pass without
-        // destroying its child HWND, so the RDP session survives tab switches.
-        foreach (var child in HostContainer.Children)
-        {
-            if (child is WindowsFormsHost wfh)
-            {
-                var isActive = wfh.Tag is Guid id && id == activeId;
-                wfh.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
-                wfh.IsEnabled = isActive;
-            }
-            else if (child is ReconnectOverlay ov)
-            {
-                // Per-tab overlay follows its tab's active state (D-14). Pure WPF element,
-                // Collapsed is safe and preferred (doesn't reserve layout space).
-                var isActive = ov.Tag is Guid id && id == activeId;
-                ov.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
-            }
-        }
-
-        // STAB-02: clear snapshot overlay after the incoming WFH has had a chance
-        // to paint. DispatcherPriority.Loaded fires after layout + render, giving
-        // the incoming HWND time to process its first WM_PAINT so the user sees
-        // the new session frame instead of black.
-        if (snapshotTaken && outgoing is not null)
-        {
-            var hostToClean = outgoing;
-            Dispatcher.InvokeAsync(() =>
-            {
-                _airspace.ClearSingleHostSnapshot(hostToClean);
-            }, DispatcherPriority.Loaded);
-        }
-    }
-
-    /// <summary>
-    /// Hotfix (2026-04-14): synchronous visual removal of a closed tab's WFH. Pairs
-    /// with the fire-and-forget disconnect pipeline in TabHostManager.CloseTabAsync —
-    /// the coordinator's HostUnmounted event fires AFTER the background disconnect
-    /// completes (seconds later), but the WFH needs to leave the visual tree NOW so
-    /// the empty-state placeholder can become visible when the last tab closes.
-    /// This is the SINGLE source of truth for WFH removal — OnHostUnmounted is a
-    /// pure no-op for visual state (it only does AirspaceSwapper bookkeeping).
-    /// </summary>
-    private void OnTabClosedSync(TabClosedEvent evt)
-    {
-        Dispatcher.Invoke(() =>
-        {
-            // Walk backwards so index math survives mid-loop removal. Remove ALL WFHs
-            // with the matching Tag — defense-in-depth against any phantom duplicates.
-            for (var i = HostContainer.Children.Count - 1; i >= 0; i--)
-            {
-                var child = HostContainer.Children[i];
-                if (child is WindowsFormsHost wfh && wfh.Tag is Guid id && id == evt.ConnectionId)
-                {
-                    // [CITED: audit A3] Also drop the AirspaceSwapper registration —
-                    // this removal path runs seconds before OnHostUnmounted's
-                    // bookkeeping (fire-and-forget disconnect pipeline), and any
-                    // phantom duplicate removed here would never see HostUnmounted
-                    // at all. UnregisterHost is idempotent, so the later
-                    // OnHostUnmounted call for the primary host is harmless.
-                    _airspace.UnregisterHost(wfh);
-                    HostContainer.Children.RemoveAt(i);
-                }
-            }
-            // Also drop any reconnect overlay for this tab (it's a sibling in
-            // HostContainer parented alongside the WFH per D-14).
-            CloseOverlayFor(evt.ConnectionId);
-        });
-    }
-
-    /// <summary>
-    /// Phase 5 D-14: per-tab reconnect overlay. Replaces the Phase 4 single-slot
-    /// fields with an entry in <see cref="_overlays"/> keyed by ConnectionId.
-    /// The overlay is parented into HostContainer alongside the WFH and its
-    /// Visibility follows the tab's active state via the Tag correlation rule
-    /// in <see cref="SetActiveHostVisibility"/>. No auto-switch focus — an
-    /// overlay raised for a background tab stays Collapsed until the user
-    /// switches to that tab.
+    /// Phase 5 D-14: each tab has its own reconnect overlay. One raised for a tab in the background
+    /// waits there until the person switches to it.
     /// </summary>
     private void OnReconnectOverlayRequested(object? sender, ReconnectUiRequest req)
     {
         Dispatcher.Invoke(() =>
         {
             var id = req.Connection.Id;
+            var vm = new ReconnectOverlayViewModel
+            {
+                ConnectionName = string.IsNullOrWhiteSpace(req.Connection.Name)
+                    ? req.Connection.Hostname
+                    : req.Connection.Name,
+            };
+            var overlay = new ReconnectOverlay { DataContext = vm };
 
-            // Replace any existing overlay for this specific tab (rapid
-            // successive drops). Other tabs' overlays are untouched.
-            CloseOverlayFor(id);
+            req.Handle.UpdateAttempt = (attempt, delay) => Dispatcher.Invoke(() => vm.Update(attempt, delay));
+            req.Handle.SwitchToManual = () => Dispatcher.Invoke(() => vm.SwitchToManual(req.Handle.ManualReason));
+            req.Handle.SwitchToConnecting = () => Dispatcher.Invoke(vm.SwitchToConnecting);
+            req.Handle.Close = () => Dispatcher.Invoke(() => _sessions.CloseOverlay(id));
 
-            var vm = new ReconnectOverlayViewModel { ConnectionName = req.Connection.Hostname };
-            var ctrl = new ReconnectOverlay { DataContext = vm };
-            // Correlate the overlay with its tab so SetActiveHostVisibility
-            // can follow the tab's active state on switch.
-            ctrl.Tag = id;
-
-            // Core -> UI: coordinator pushes updates through these actions.
-            req.Handle.UpdateAttempt = (attempt, delay) =>
-                Dispatcher.Invoke(() => vm.Update(attempt, delay));
-            req.Handle.SwitchToManual = () =>
-                Dispatcher.Invoke(vm.SwitchToManual);
-            req.Handle.Close = () =>
-                Dispatcher.Invoke(() => CloseOverlayFor(id));
-
-            // UI -> Core: user intents fan out through the handle.
             vm.Cancelled += (_, _) => req.Handle.RaiseCancel();
             vm.ReconnectRequested += (_, _) => req.Handle.RaiseManualReconnect();
             vm.CloseRequested += (_, _) => req.Handle.RaiseManualClose();
 
-            // [CITED: audit A3] Purge the dead session's WFH instead of merely
-            // hiding it (the previous D-07 HideWithoutSnapshot token). The
-            // coordinator's drop path deliberately never raises HostUnmounted for
-            // this host (the overlay must stay visible over the viewport), so
-            // without this purge the dead WFH stayed parented in HostContainer and
-            // registered in the AirspaceSwapper forever: one stale _hosts entry per
-            // drop (iterated on every drag), and after a successful reconnect a
-            // disposed orphan WFH sharing the fresh host's Tag — which broke the
-            // single-visible-WFH invariant because SetActiveHostVisibility sets ALL
-            // Tag matches Visible.
-            //
-            // ORDERING (verified against ConnectionCoordinator.OnDisconnectedAfterConnect):
-            // since audit C2 the coordinator defers host.Dispose() via
-            // _dispatcher.BeginInvoke, and it raises ReconnectOverlayRequested
-            // synchronously from the same dispatcher frame AFTER queueing that
-            // dispose. This handler's Dispatcher.Invoke therefore runs inline on
-            // the dispatcher thread before the frame unwinds — the queued dispose
-            // cannot have run yet, so rdp.Host is still valid here. Capture the
-            // WFH reference synchronously.
-            //
-            // Removing a DEAD host's WFH from the visual tree is NOT the forbidden
-            // re-parenting of RDP-ACTIVEX-PITFALLS §1 — it is never re-added; a
-            // successful reconnect mounts a brand-new host/WFH pair.
-            var host = _tabHostManager.GetHost(id);
-            if (host is RdpHostControl rdp)
-            {
-                try
-                {
-                    var deadWfh = rdp.Host;
-                    _airspace.UnregisterHost(deadWfh);
-                    HostContainer.Children.Remove(deadWfh);
-                }
-                catch
-                {
-                    // Best-effort: if the host is already disposed the Host getter
-                    // throws ObjectDisposedException; OnHostMounted's same-Tag purge
-                    // is the defense-in-depth backstop. The overlay renders regardless.
-                }
-            }
-
-            // D-14: overlay mounts inside HostContainer (not at ViewportGrid level).
-            // Its Visibility follows the tab's active state via Tag + SetActiveHostVisibility.
-            HostContainer.Children.Add(ctrl);
-            System.Windows.Controls.Panel.SetZIndex(ctrl, 1000);
-
-            // Initial visibility — if Reconnecting fires on a background tab, the
-            // overlay starts Collapsed and becomes Visible on tab switch.
-            ctrl.Visibility = (_tabHostManager.ActiveId == id) ? Visibility.Visible : Visibility.Collapsed;
-
-            _overlays[id] = (ctrl, vm);
+            _sessions.ShowOverlay(id, overlay);
         });
     }
 
-    /// <summary>
-    /// Remove the overlay for a specific tab. No-op if no overlay is open for
-    /// <paramref name="id"/>. [CITED: audit A3] The airspace token disposal is
-    /// gone — the dead WFH is removed outright at overlay-request time, so there
-    /// is no captured visibility left to restore here.
-    /// </summary>
-    private void CloseOverlayFor(Guid id)
+    private void PanelResizer_DragStarted(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e) =>
+        _airspace.SnapshotAndHideAll();
+
+    private void PanelResizer_DragDelta(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e) =>
+        ViewModel.SidebarWidth = Math.Min(SidePanel.ActualWidth + e.HorizontalChange, SidePanel.MaxWidth);
+
+    private void PanelResizer_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e) =>
+        _airspace.RestoreAll();
+
+    /// <summary>The wheel scrolls the tabs sideways when there are more than fit.</summary>
+    private void TabScroller_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (!_overlays.TryGetValue(id, out var entry)) return;
-        _overlays.Remove(id);
-        if (HostContainer.Children.Contains(entry.Control))
-        {
-            HostContainer.Children.Remove(entry.Control);
-        }
+        TabScroller.ScrollToHorizontalOffset(TabScroller.HorizontalOffset - e.Delta);
+        e.Handled = true;
     }
 
     /// <summary>
@@ -971,25 +724,31 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
     /// </summary>
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
-        // Plan 06-03 CMD-01: Ctrl+Shift+P opens the command palette. Handled HERE
-        // (not in KeyboardShortcutRouter) because the router has no
-        // IContentDialogService / IAppLockState dependency. Q6 gate: Ctrl+Shift+P
-        // is a no-op while the app is locked so the palette cannot render above
-        // the lock overlay. The key event is still consumed (e.Handled=true) so
-        // it doesn't bubble to the focused AxHost.
-        if (e.Key == Key.P && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        // While locked, no shortcut runs at all; the password field still gets its keys. With a
+        // dialog open only locking works: the others would act on the window behind the dialog,
+        // or try to open a second one.
+        if (_lockState.IsLocked)
         {
-            if (!_lockState.IsLocked)
-            {
-                _ = OpenCommandPaletteAsync();
-            }
+            base.OnPreviewKeyDown(e);
+            return;
+        }
+        if (_dialogs.IsBusy && !(e.Key == Key.L && e.KeyboardDevice.Modifiers == ModifierKeys.Control))
+        {
+            base.OnPreviewKeyDown(e);
+            return;
+        }
+
+        // Handled here rather than in the router, which cannot show dialogs.
+        if (e.Key == Key.P && e.KeyboardDevice.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            _ = OpenCommandPaletteAsync();
             e.Handled = true;
             return;
         }
 
         // Delegate to the pure-data router so the routing logic is unit-testable
         // without a real Window + Dispatcher + routed-event plumbing.
-        if (KeyboardShortcutRouter.TryRoute(ViewModel, e.Key, Keyboard.Modifiers))
+        if (KeyboardShortcutRouter.TryRoute(ViewModel, e.Key, e.KeyboardDevice.Modifiers))
         {
             // Handled = true prevents the keystroke from bubbling into the focused
             // AxHost and being sent to the remote session. Assumption A1 (RESEARCH
@@ -1002,60 +761,39 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         base.OnPreviewKeyDown(e);
     }
 
-    /// <summary>
-    /// Plan 06-03 CMD-01: open the command palette via <see cref="IContentDialogService"/>
-    /// using the transient <see cref="CommandPaletteDialog"/> factory. Idempotent —
-    /// a held-down Ctrl+Shift+P does NOT stack dialogs. Exceptions are swallowed
-    /// with a Serilog warning so a dialog-host misconfiguration can't crash the app.
-    /// </summary>
+    /// <summary>Somebody started Deskbridge again while it was already open.</summary>
+    internal void BringToFront()
+    {
+        if (WindowState == System.Windows.WindowState.Minimized) SystemCommands.RestoreWindow(this);
+        Activate();
+    }
+
+    /// <summary>Plan 06-03 CMD-01: opens the command palette and runs what was picked in it.</summary>
     private async Task OpenCommandPaletteAsync()
     {
-        if (_paletteOpen) return;
-        _paletteOpen = true;
         try
         {
-            var dialog = _paletteFactory();
-            _airspace.SnapshotAndHideAll();
-            try
-            {
-                await dialog.ShowAsync();
-            }
-            finally
-            {
-                _airspace.RestoreAll();
-            }
+            CommandPaletteDialog? palette = null;
+            await _dialogs.TryShowAsync(_ => palette = _paletteFactory());
+            // After the palette has closed, because the command may want to show a dialog itself.
+            if (palette?.ViewModel.Picked is not { } picked) return;
+            if (picked.ConnectionId is { } id && _tabHostManager.TryGetExistingTab(id, out _)) _tabHostManager.SwitchTo(id);
+            else await picked.ExecuteAsync();
         }
         catch (Exception ex)
         {
             Serilog.Log.Warning(ex, "Failed to open command palette");
         }
-        finally
-        {
-            _paletteOpen = false;
-        }
     }
 
-    /// <summary>
-    /// Phase 6.1: opens the change password/PIN dialog from the Settings panel button.
-    /// Same pattern as the command palette — factory-created transient dialog shown
-    /// via the ContentDialogHost.
-    /// </summary>
-    private async void ChangePasswordButton_Click(object sender, RoutedEventArgs e)
+    /// <summary>Phase 6.1: "Change password" or "Change PIN" on the settings page.</summary>
+    private async void SettingsPage_ChangePasswordRequested(object? sender, EventArgs e)
     {
-        if (_lockState.IsLocked) return;
         if (_changePasswordFactory is null) return;
         try
         {
-            var dialog = _changePasswordFactory();
-            _airspace.SnapshotAndHideAll();
-            try
-            {
-                await dialog.ShowAsync();
-            }
-            finally
-            {
-                _airspace.RestoreAll();
-            }
+            await _dialogs.TryShowAsync(_ => _changePasswordFactory());
+            ViewModel.RefreshPasswordState();
         }
         catch (Exception ex)
         {
@@ -1063,125 +801,23 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
         }
     }
 
-    // ----------------------------------------------------------- Phase 7 Plan 07-04 import/export
-
-    /// <summary>
-    /// Phase 7 Plan 07-04: sets the import wizard factory after DI build so
-    /// the settings panel import button can open the wizard. Called from
-    /// App.OnStartup after the service provider is built.
-    /// </summary>
-    internal void SetImportWizardFactory(Func<ImportWizardDialog> factory) =>
-        _importWizardFactory = factory;
-
-    /// <summary>
-    /// Phase 7 Plan 07-04 (MIG-02): Settings panel "Import Connections..." button.
-    /// Opens the import wizard ContentDialog.
-    /// </summary>
-    private async void ImportConnectionsButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_lockState.IsLocked) return;
-        if (_importWizardFactory is null) return;
-        try
-        {
-            var dialog = _importWizardFactory();
-            _airspace.SnapshotAndHideAll();
-            try
-            {
-                await dialog.ShowAsync();
-            }
-            finally
-            {
-                _airspace.RestoreAll();
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Warning(ex, "Failed to open import wizard");
-        }
-    }
-
-    /// <summary>
-    /// Phase 7 Plan 07-04 (MIG-06): Settings panel "Export as JSON" button.
-    /// Shows SaveFileDialog then writes JSON export (no credentials).
-    /// </summary>
-    private async void ExportJsonButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_lockState.IsLocked) return;
-        try
-        {
-            var dlg = new Microsoft.Win32.SaveFileDialog
-            {
-                Filter = "JSON Files (*.json)|*.json",
-                FileName = "deskbridge-connections.json"
-            };
-            if (dlg.ShowDialog() == true)
-            {
-                var store = ((App)Application.Current).Services?.GetService(typeof(IConnectionStore)) as IConnectionStore
-                    ?? throw new InvalidOperationException("IConnectionStore not available");
-                var json = ConnectionExporter.ExportJson(store.GetAll(), store.GetGroups());
-                await System.IO.File.WriteAllTextAsync(dlg.FileName, json);
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Warning(ex, "Failed to export connections as JSON");
-        }
-    }
-
-    /// <summary>
-    /// Phase 7 Plan 07-04 (MIG-06): Settings panel "Export as CSV" button.
-    /// Shows SaveFileDialog then writes CSV export (no credentials).
-    /// </summary>
-    private async void ExportCsvButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_lockState.IsLocked) return;
-        try
-        {
-            var dlg = new Microsoft.Win32.SaveFileDialog
-            {
-                Filter = "CSV Files (*.csv)|*.csv",
-                FileName = "deskbridge-connections.csv"
-            };
-            if (dlg.ShowDialog() == true)
-            {
-                var store = ((App)Application.Current).Services?.GetService(typeof(IConnectionStore)) as IConnectionStore
-                    ?? throw new InvalidOperationException("IConnectionStore not available");
-                var csv = ConnectionExporter.ExportCsv(store.GetAll(), store.GetGroups());
-                await System.IO.File.WriteAllTextAsync(dlg.FileName, csv);
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Warning(ex, "Failed to export connections as CSV");
-        }
-    }
-
     /// <summary>
     /// Phase 7 Plan 07-01 (UPD-02 / T-07-04): shows the update confirmation dialog
-    /// after download completes. If the user clicks "Restart Now", applies the update
+    /// after download completes. If the user clicks "Restart now", applies the update
     /// and restarts. If "Later", the update applies on next manual restart.
     /// </summary>
     private async Task ShowUpdateConfirmDialogAsync()
     {
         try
         {
-            var dialog = new UpdateConfirmDialog(RootContentDialog);
-            _airspace.SnapshotAndHideAll();
-            try
-            {
-                var result = await dialog.ShowAsync();
-                if (result == Wpf.Ui.Controls.ContentDialogResult.Primary)
-                {
-                    // T-07-04: user confirmed restart — apply update.
-                    // ApplyUpdatesAndRestart calls Environment.Exit(); active sessions
-                    // will be terminated. The confirmation dialog warned the user.
-                    ViewModel.UpdateService?.ApplyUpdatesAndRestart();
-                }
-            }
-            finally
-            {
-                _airspace.RestoreAll();
-            }
+            var result = await _dialogs.ShowWhenFreeAsync(host => new UpdateConfirmDialog(host));
+            if (result != ContentDialogResult.Primary) return;
+
+            // T-07-04: restarting ends the process straight away, so close the sessions properly
+            // and save the window's place first, as when closing the app.
+            TrySaveWindowState();
+            await Task.WhenAny(_tabHostManager.CloseAllAsync(), Task.Delay(CloseLimit));
+            ViewModel.UpdateService?.ApplyUpdatesAndRestart();
         }
         catch (Exception ex)
         {
@@ -1202,19 +838,38 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
     {
         if (e.PropertyName == nameof(ViewModels.MainWindowViewModel.IsFullscreen))
         {
-            var vm = (ViewModels.MainWindowViewModel)sender!;
-            if (vm.IsFullscreen)
+            if (ViewModel.IsFullscreen)
             {
                 _savedWindowStyle = WindowStyle;
                 _savedWindowState = WindowState;
+                // Through Normal, because a window that is already maximised keeps leaving room
+                // for the taskbar when its style changes.
+                WindowState = System.Windows.WindowState.Normal;
                 WindowStyle = System.Windows.WindowStyle.None;
                 WindowState = System.Windows.WindowState.Maximized;
             }
             else
             {
+                WindowState = System.Windows.WindowState.Normal;
                 WindowStyle = _savedWindowStyle;
                 WindowState = _savedWindowState;
             }
+            return;
+        }
+
+        if (e.PropertyName == nameof(ViewModels.MainWindowViewModel.ActiveTab))
+        {
+            // After the layout, because a new tab has no place in the bar yet.
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                (TabItems.ItemContainerGenerator.ContainerFromItem(ViewModel.ActiveTab) as FrameworkElement)?.BringIntoView());
+            return;
+        }
+
+        if (e.PropertyName == nameof(ViewModels.MainWindowViewModel.Page))
+        {
+            if (ViewModel.IsSettingsShown) _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => SettingsTab.BringIntoView());
+            // The last session was closed. Leave the keyboard alone when the person is in the list.
+            else if (!SidePanel.IsKeyboardFocusWithin) FocusHomeBox();
             return;
         }
 
@@ -1225,100 +880,67 @@ public partial class MainWindow : FluentWindow, IHostContainerProvider
     }
 
     /// <summary>
-    /// Phase 6.1: when the user toggles RequireMasterPassword OFF, show a confirmation
-    /// dialog requiring their current password/PIN. On confirm: delete auth.json. On
-    /// cancel: revert the toggle. When toggling ON with no password set: trigger
-    /// first-run setup via the lock overlay.
+    /// The "Password or PIN" switch. Turning it off asks for the current password first,
+    /// and nothing is saved until it was right. Turning it on without a password opens the lock
+    /// screen, which asks for one.
     /// </summary>
     private async Task HandleRequireMasterPasswordToggleAsync()
     {
         var vm = ViewModel;
-        if (_masterPasswordService is null || _contentDialogService is null) return;
+        if (_masterPasswordService is null || vm.IsApplyingSettings) return;
 
-        if (!vm.RequireMasterPassword)
+        if (vm.RequireMasterPassword)
         {
-            // Toggling OFF — require confirmation
+            vm.ConfirmPasswordRequirement();
             if (!_masterPasswordService.IsMasterPasswordSet())
+                _eventBus.Publish(new AppLockedEvent(LockReason.Manual));
+            return;
+        }
+
+        try
+        {
+            if (_masterPasswordService.IsMasterPasswordSet() && !await AskToDisablePasswordAsync(_masterPasswordService))
             {
-                // No password was set — just let it stay off
+                vm.RevertPasswordRequirement();
                 return;
             }
 
-            try
-            {
-                var isPinMode = _masterPasswordService.GetAuthMode() == "pin";
-                var prompt = new CredentialPromptDialog(
-                    _contentDialogService.GetDialogHostEx()!,
-                    "Disable Protection",
-                    prefillUsername: null,
-                    prefillDomain: null);
-                prompt.Title = isPinMode
-                    ? "Enter your PIN to disable protection"
-                    : "Enter your password to disable protection";
-                prompt.HideUsernameAndDomain();
-                if (isPinMode) prompt.UsePinMode();
-                prompt.PrimaryButtonText = "Disable";
-
-                _airspace.SnapshotAndHideAll();
-                ContentDialogResult result;
-                try
-                {
-                    result = await prompt.ShowAsync();
-                }
-                finally
-                {
-                    _airspace.RestoreAll();
-                }
-
-                if (result == ContentDialogResult.Primary)
-                {
-                    if (!_masterPasswordService.VerifyMasterPassword(prompt.EnteredPassword))
-                    {
-                        vm.ApplySecuritySettings(vm.CurrentSecuritySettings with { RequireMasterPassword = true });
-                        return;
-                    }
-
-                    _masterPasswordService.DeleteAuthFile();
-                    vm.IsMasterPasswordConfigured = false;
-
-                    if (LockController is not null)
-                    {
-                        await LockController.ForceDisableAsync();
-                    }
-                }
-                else
-                {
-                    vm.ApplySecuritySettings(vm.CurrentSecuritySettings with { RequireMasterPassword = true });
-                }
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Warning(ex, "Failed to show disable-password confirmation dialog");
-                // Revert on error
-                vm.ApplySecuritySettings(vm.CurrentSecuritySettings with { RequireMasterPassword = true });
-            }
+            _masterPasswordService.DeleteAuthFile();
+            vm.ConfirmPasswordRequirement();
+            if (LockController is not null) await LockController.ForceDisableAsync();
         }
-        else
+        catch (Exception ex)
         {
-            // Toggling ON — if no password is set, trigger first-run setup
-            if (!_masterPasswordService.IsMasterPasswordSet())
-            {
-                // Update controller FIRST so the lock overlay can proceed
-                if (LockController is not null)
-                {
-                    LockController.RequireMasterPassword = true;
-                }
-                _eventBus.Publish(new AppLockedEvent(LockReason.Manual));
-            }
-            else
-            {
-                // Password already exists, just re-enabling the requirement
-                if (LockController is not null)
-                {
-                    LockController.RequireMasterPassword = true;
-                }
-            }
-            vm.IsMasterPasswordConfigured = _masterPasswordService.IsMasterPasswordSet();
+            Serilog.Log.Warning(ex, "Failed to turn password protection off");
+            vm.RevertPasswordRequirement();
         }
+    }
+
+    private async Task<bool> AskToDisablePasswordAsync(IMasterPasswordService passwords)
+    {
+        var isPin = passwords.GetAuthMode() == "pin";
+        CredentialPromptDialog? prompt = null;
+        var result = await _dialogs.TryShowAsync(host =>
+        {
+            prompt = new CredentialPromptDialog(host, "Disable Protection", prefillUsername: null, prefillDomain: null)
+            {
+                Title = isPin ? "Enter your PIN to turn protection off" : "Enter your password to turn protection off",
+                PrimaryButtonText = "Turn off",
+            };
+            prompt.HideUsernameAndDomain();
+            if (isPin) prompt.UsePinMode();
+            return prompt;
+        });
+        if (result != ContentDialogResult.Primary || prompt is null) return false;
+        var wait = LockOverlayViewModel.WaitMessage(passwords);
+        if (passwords.VerifyMasterPassword(prompt.EnteredPassword)) return true;
+
+        ViewModel.ToastStack.Push(
+            isPin ? "Wrong PIN" : "Wrong password",
+            wait ?? "Protection is still on.",
+            ControlAppearance.Danger,
+            SymbolRegular.ErrorCircle24,
+            TimeSpan.FromSeconds(5));
+        return false;
     }
 }

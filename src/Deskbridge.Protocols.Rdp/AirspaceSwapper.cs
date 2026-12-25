@@ -58,18 +58,17 @@ public sealed class AirspaceSwapper : IDisposable
     // stays correct across nested dialog scopes.
     private bool InDialogMode => _dialogDepth > 0;
 
-    // WR-06 (Phase 5 / Pattern 4): pre-drag visibility snapshot taken on
-    // WM_ENTERSIZEMOVE and restored on WM_EXITSIZEMOVE. Multi-host support
-    // requires per-host restore — in the Phase 5 multi-host model a background
-    // tab's WFH is Collapsed by tab-switch, and forcing every host back to
-    // Visible on every drag-resize would briefly expose the live RDP surfaces
-    // of every background tab. Null when no drag is in progress.
-    private Dictionary<WindowsFormsHost, Visibility>? _preDragVisibility;
+    // The visibility each host should have once nothing covers the viewport any more. Null while
+    // hosts are free to show. There is one record for every reason to hide (a dialog, a window
+    // drag, the lock), because those overlap: a dialog can be open when the app locks, and a
+    // session can reconnect or the tab can change while either is up. Each reason keeping its own
+    // copy is how a session ended up painted over the lock screen.
+    private Dictionary<WindowsFormsHost, Visibility>? _wanted;
 
-    // Dialog-scoped visibility snapshot taken by SnapshotAndHideAll and restored
-    // by RestoreAll. Same pattern as _preDragVisibility but for programmatic
-    // dialog overlay bypass. Null when no dialog is in progress.
-    private Dictionary<WindowsFormsHost, Visibility>? _preDialogVisibility;
+    private bool _locked;
+
+    /// <summary>True while hosts must stay hidden, whatever their tab state.</summary>
+    private bool IsSuppressed => _locked || InDialogMode || _inSizeMove;
 
     public AirspaceSwapper() : this(NullLogger<AirspaceSwapper>.Instance) { }
 
@@ -106,10 +105,115 @@ public sealed class AirspaceSwapper : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         AssertDispatcher();
 
-        overlay.Visibility = Visibility.Collapsed;
+        // Leave the picture alone if another host's snapshot is on it right now.
+        if (!_hosts.ContainsValue(overlay)) overlay.Visibility = Visibility.Collapsed;
         overlay.IsHitTestVisible = false;
         overlay.Stretch = System.Windows.Media.Stretch.Fill;
         _hosts[host] = overlay;
+
+        // A session can arrive while something covers the viewport (an automatic reconnect behind
+        // a dialog or the lock screen). Remember what it wants and keep it hidden until then.
+        if (_wanted is not null)
+        {
+            _wanted[host] = host.Visibility;
+            host.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>
+    /// Shows or hides a session. This is the only way the window should change a host's
+    /// visibility: while a dialog, a window drag or the lock covers the viewport the request is
+    /// remembered and applied when the last of them is gone.
+    /// </summary>
+    public void SetHostVisible(WindowsFormsHost host, bool visible)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        AssertDispatcher();
+
+        // Collapsed, never Hidden: Hidden has been observed to tear down the AxHost child HWND on
+        // some servers (e.g. xrdp), which ends the live session.
+        var wanted = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (_wanted is not null)
+        {
+            _wanted[host] = wanted;
+            host.Visibility = Visibility.Collapsed;
+            return;
+        }
+        host.Visibility = wanted;
+    }
+
+    /// <summary>
+    /// Hides every session, including any that arrive later, until called with <c>false</c>.
+    /// Takes no picture of the sessions and drops the ones a dialog or drag was holding: the
+    /// point of the lock is that nothing of them can be seen.
+    /// </summary>
+    public void SetLocked(bool locked)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        AssertDispatcher();
+        if (_locked == locked) return;
+
+        if (locked)
+        {
+            BeginSuppression(takeSnapshot: false);
+            _locked = true;
+            ClearOverlays();
+        }
+        else
+        {
+            _locked = false;
+            EndSuppressionIfClear();
+        }
+    }
+
+    /// <summary>
+    /// Hides every host that is showing and records what it should go back to. Hosts already
+    /// hidden by an earlier reason keep the record that reason made.
+    /// </summary>
+    private int BeginSuppression(bool takeSnapshot)
+    {
+        if (_wanted is not null) return 0;
+        _wanted = _hosts.Keys.ToDictionary(h => h, h => h.Visibility);
+
+        var captured = 0;
+        foreach (var (host, overlay) in _hosts)
+        {
+            // Skip background tabs: they are Collapsed already, and because all hosts share one
+            // overlay image a background session's frame could replace the active one (audit A2).
+            if (host.Visibility == Visibility.Collapsed) continue;
+
+            if (takeSnapshot && CaptureHwnd(host) is { } snapshot)
+            {
+                overlay.Source = snapshot;
+                overlay.Visibility = Visibility.Visible;
+                captured++;
+            }
+
+            // Collapsed, not Hidden — see SetHostVisible.
+            host.Visibility = Visibility.Collapsed;
+        }
+        return captured;
+    }
+
+    private void EndSuppressionIfClear()
+    {
+        if (IsSuppressed || _wanted is not { } wanted) return;
+        _wanted = null;
+        foreach (var host in _hosts.Keys)
+        {
+            if (wanted.TryGetValue(host, out var visibility)) host.Visibility = visibility;
+        }
+        ClearOverlays();
+    }
+
+    private void ClearOverlays()
+    {
+        foreach (var overlay in _hosts.Values)
+        {
+            overlay.Visibility = Visibility.Collapsed;
+            overlay.Source = null;
+        }
     }
 
     public void UnregisterHost(WindowsFormsHost host)
@@ -123,7 +227,14 @@ public sealed class AirspaceSwapper : IDisposable
         // Dispose() already cleared _hosts, so returning is the correct no-op.
         if (_disposed) return;
         AssertDispatcher();
-        _hosts.Remove(host);
+        _wanted?.Remove(host);
+        // The overlay image is shared, so a picture of the session that just went away would stay
+        // on screen if nothing else cleared it.
+        if (_hosts.Remove(host, out var overlay) && overlay.Source is not null && !_hosts.ContainsValue(overlay))
+        {
+            overlay.Visibility = Visibility.Collapsed;
+            overlay.Source = null;
+        }
     }
 
     /// <summary>
@@ -149,27 +260,7 @@ public sealed class AirspaceSwapper : IDisposable
             return;
         }
 
-        _preDialogVisibility = _hosts.Keys.ToDictionary(h => h, h => h.Visibility);
-
-        var captured = 0;
-        foreach (var (host, overlay) in _hosts)
-        {
-            // Skip hosts that are already Collapsed (background tabs).
-            if (host.Visibility == Visibility.Collapsed)
-                continue;
-
-            var snapshot = CaptureHwnd(host);
-            if (snapshot is not null)
-            {
-                overlay.Source = snapshot;
-                overlay.Visibility = Visibility.Visible;
-                captured++;
-            }
-
-            // Use Collapsed (not Hidden) — Hidden has been observed to cause the
-            // hosted AxHost child HWND to be torn down on some servers (e.g. xrdp).
-            host.Visibility = Visibility.Collapsed;
-        }
+        var captured = BeginSuppression(takeSnapshot: true);
 
         _logger.LogDebug("[airspace] Dialog: snapshot taken, WFH visibility -> Collapsed (hosts={Count})", captured);
     }
@@ -202,23 +293,7 @@ public sealed class AirspaceSwapper : IDisposable
             return;
         }
 
-        foreach (var (host, overlay) in _hosts)
-        {
-            // Restore ONLY hosts this scope actually hid (those present in the
-            // snapshot); background tabs (Collapsed by tab-switch) stay Collapsed.
-            // A host registered mid-dialog — e.g. an auto-reconnect that succeeds
-            // while a dialog is open and mounts a fresh WFH via OnHostMounted — is
-            // NOT in _preDialogVisibility and owns its own visibility (OnHostMounted
-            // / tab-switch). Forcing it Visible here would stack a second live RDP
-            // surface over the restored active host, breaking the single-visible-WFH
-            // invariant the A4 depth-counter fix protects (review finding).
-            if (_preDialogVisibility is not null && _preDialogVisibility.TryGetValue(host, out var v))
-                host.Visibility = v;
-            overlay.Visibility = Visibility.Collapsed;
-            overlay.Source = null;
-        }
-
-        _preDialogVisibility = null;
+        EndSuppressionIfClear();
 
         _logger.LogDebug("[airspace] Dialog: snapshot hidden, WFH visibility restored (hosts={Count})", _hosts.Count);
     }
@@ -291,15 +366,12 @@ public sealed class AirspaceSwapper : IDisposable
         // DPI invalidation mid-dialog would clear the dialog snapshot.
         if (InDialogMode) return;
 
-        if (!_inSizeMove || _preDragVisibility is null) return;
+        if (!_inSizeMove || _wanted is null) return;
 
         foreach (var (host, overlay) in _hosts)
         {
-            // Only hosts that were Visible pre-drag contributed a snapshot in the
-            // WM_ENTERSIZEMOVE branch — clear exactly those stale overlays.
-            if (!_preDragVisibility.TryGetValue(host, out var v) || v != Visibility.Visible)
-                continue;
-
+            // Only hosts that were visible before the drag contributed a snapshot.
+            if (!_wanted.TryGetValue(host, out var v) || v != Visibility.Visible) continue;
             overlay.Source = null;
             overlay.Visibility = Visibility.Collapsed;
         }
@@ -336,68 +408,26 @@ public sealed class AirspaceSwapper : IDisposable
         }
         _hookedSources.Clear();
         _hosts.Clear();
-        _preDragVisibility = null;
-        _preDialogVisibility = null;
+        _wanted = null;
+        _locked = false;
         _dialogDepth = 0;
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        // Dialog mode: hosts are already hidden by SnapshotAndHideAll; a drag
-        // during dialog should not double-snapshot or interfere with restore.
-        if (InDialogMode) return IntPtr.Zero;
-
         if (msg == WM_ENTERSIZEMOVE && !_inSizeMove)
         {
+            // When a dialog or the lock already hides the sessions this records nothing new; it
+            // only makes sure they stay hidden until the drag is over as well.
+            var captured = BeginSuppression(takeSnapshot: true);
             _inSizeMove = true;
-            // WR-06 (Phase 5 / Pattern 4): capture each host's CURRENT visibility BEFORE
-            // collapsing. The multi-host tab model keeps background tabs Collapsed on
-            // tab switch; restoring unconditionally to Visible on WM_EXITSIZEMOVE would
-            // briefly expose every background host's live RDP surface.
-            _preDragVisibility = _hosts.Keys.ToDictionary(h => h, h => h.Visibility);
-            var captured = 0;
-            foreach (var (host, overlay) in _hosts)
-            {
-                // Skip hosts that are already Collapsed (background tabs). Without this
-                // guard every background host would overwrite the shared snapshot overlay
-                // (last-enumerated wins), so the drag-freeze frame could show a background
-                // session instead of the active one (audit A2).
-                if (host.Visibility == Visibility.Collapsed)
-                    continue;
-
-                var snapshot = CaptureHwnd(host);
-                if (snapshot is not null)
-                {
-                    overlay.Source = snapshot;
-                    overlay.Visibility = Visibility.Visible;
-                    captured++;
-                }
-                // Use Collapsed (not Hidden) — Hidden has been observed to cause the
-                // hosted AxHost child HWND to be torn down on some servers (e.g. xrdp),
-                // which raises OnDisconnected with discReason=2 (exDiscReasonAPIInitiatedLogoff)
-                // and ends the live RDP session. Collapsed removes the WFH from the
-                // layout pass without destroying its child HWND, so the AxRdp session
-                // (and its keep-alive ping stream) survives the drag/resize gesture.
-                host.Visibility = Visibility.Collapsed;
-            }
             _logger.LogDebug("[airspace] ENTERSIZEMOVE: snapshot taken, WFH visibility -> Collapsed (hosts={Count})", captured);
         }
         else if (msg == WM_EXITSIZEMOVE && _inSizeMove)
         {
             _inSizeMove = false;
-            foreach (var (host, overlay) in _hosts)
-            {
-                // WR-06 (Phase 5 / Pattern 4): restore per-host captured visibility, NOT
-                // an unconditional Visibility.Visible. Background tabs (Collapsed by the
-                // tab-switch visibility flip) stay Collapsed after a drag-resize.
-                host.Visibility = _preDragVisibility is not null && _preDragVisibility.TryGetValue(host, out var v)
-                    ? v
-                    : Visibility.Visible;
-                overlay.Visibility = Visibility.Collapsed;
-                overlay.Source = null;
-            }
-            _preDragVisibility = null;
-            _logger.LogDebug("[airspace] EXITSIZEMOVE: snapshot hidden, WFH visibility restored (hosts={Count})", _hosts.Count);
+            EndSuppressionIfClear();
+            _logger.LogDebug("[airspace] EXITSIZEMOVE: WFH visibility restored (hosts={Count})", _hosts.Count);
         }
         return IntPtr.Zero;
     }

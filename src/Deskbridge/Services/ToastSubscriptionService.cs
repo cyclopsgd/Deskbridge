@@ -7,88 +7,65 @@ using Wpf.Ui.Controls;
 namespace Deskbridge.Services;
 
 /// <summary>
-/// Phase 6 Plan 06-02 (NOTF-01 / NOTF-02 / NOTF-03): subscribes to six bus events
-/// and maps each to a <see cref="ToastStackViewModel.Push"/> call using the exact
-/// strings and durations from 06-UI-SPEC.md §Toast Copywriting.
+/// Phase 6 Plan 06-02 (NOTF-01 / NOTF-02 / NOTF-03): turns bus events into toasts, with the text
+/// and durations from 06-UI-SPEC.md §Toast Copywriting. Resolved in <c>App.OnStartup</c> so it is
+/// listening before the first connection is opened. Never shows dialogs (D-08).
 ///
-/// <para>Registered as a singleton and eagerly resolved from <c>App.OnStartup</c>
-/// so the subscriptions land BEFORE the first <see cref="ConnectionRequestedEvent"/>
-/// fires (same pattern as Phase 5 <c>ITabHostManager</c>).</para>
-///
-/// <para>NOTF-02 compliance: this service NEVER calls <see cref="Wpf.Ui.IContentDialogService"/> —
-/// bus events surface through toasts only, matching D-08 "no modals for non-critical events".</para>
-///
-/// <para>Reconnect disambiguation: <see cref="ReconnectingEvent"/> adds the connection id to
-/// <see cref="_reconnectingIds"/>. A subsequent <see cref="ConnectionEstablishedEvent"/> with an
-/// id in that set produces the "Reconnected" copy (3s Info) instead of "Connected" (2s Info),
-/// matching UI-SPEC line 392.</para>
+/// <para>A connection that is reconnecting has at most one toast. Each attempt replaces the one
+/// before it, and the outcome replaces the last.</para>
 /// </summary>
 public sealed class ToastSubscriptionService
 {
     private readonly ToastStackViewModel _stack;
-    private readonly HashSet<Guid> _reconnectingIds = new();
+    private readonly ITabHostManager _tabs;
+    private readonly UiThread _ui = new();
+    private readonly Dictionary<Guid, ToastItemViewModel> _reconnecting = new();
 
-    public ToastSubscriptionService(IEventBus bus, ToastStackViewModel stack)
+    public ToastSubscriptionService(IEventBus bus, ToastStackViewModel stack, ITabHostManager tabs)
     {
         ArgumentNullException.ThrowIfNull(bus);
         ArgumentNullException.ThrowIfNull(stack);
+        ArgumentNullException.ThrowIfNull(tabs);
         _stack = stack;
+        _tabs = tabs;
 
-        bus.Subscribe<ConnectionEstablishedEvent>(this, OnConnected);
-        bus.Subscribe<ConnectionClosedEvent>(this, OnClosed);
-        bus.Subscribe<ReconnectingEvent>(this, OnReconnecting);
-        bus.Subscribe<ConnectionFailedEvent>(this, OnFailed);
-        bus.Subscribe<UpdateAvailableEvent>(this, OnUpdateAvailable);
-        bus.Subscribe<ConnectionImportedEvent>(this, OnImported);
+        bus.Subscribe<ConnectionEstablishedEvent>(this, e => _ui.Run(() => OnConnected(e)));
+        bus.Subscribe<ConnectionClosedEvent>(this, e => _ui.Run(() => OnClosed(e)));
+        bus.Subscribe<ReconnectingEvent>(this, e => _ui.Run(() => OnReconnecting(e)));
+        bus.Subscribe<ConnectionFailedEvent>(this, e => _ui.Run(() => OnFailed(e)));
+        bus.Subscribe<TabStateChangedEvent>(this, e => _ui.Run(() => OnTabStateChanged(e)));
+        // The tab that is on screen now says it itself.
+        bus.Subscribe<TabSwitchedEvent>(this, e => _ui.Run(() => EndReconnecting(e.ActiveId)));
+        bus.Subscribe<TabClosedEvent>(this, e => _ui.Run(() => EndReconnecting(e.ConnectionId)));
+        bus.Subscribe<UpdateAvailableEvent>(this, e => _ui.Run(() => OnUpdateAvailable(e)));
+        bus.Subscribe<ConnectionImportedEvent>(this, e => _ui.Run(() => OnImported(e)));
     }
 
     private void OnConnected(ConnectionEstablishedEvent e)
     {
         var host = e.Connection.Hostname;
-        if (_reconnectingIds.Remove(e.Connection.Id))
+        if (EndReconnecting(e.Connection.Id))
         {
-            // UI-SPEC line 392: successful auto-reconnect = Info 3s "Reconnected".
-            _stack.Push(
-                "Reconnected",
-                $"Reconnection to {host} succeeded.",
-                ControlAppearance.Info,
-                SymbolRegular.Info24,
-                TimeSpan.FromSeconds(3));
+            Info("Reconnected", $"Reconnection to {host} succeeded.", seconds: 3);
         }
-        else
+        else if (!IsOnScreen(e.Connection))
         {
-            // UI-SPEC line 372: Info 2s "Connected".
-            _stack.Push(
-                "Connected",
-                $"Connected to {host}.",
-                ControlAppearance.Info,
-                SymbolRegular.Info24,
-                TimeSpan.FromSeconds(2));
+            Info("Connected", $"Connected to {host}.", seconds: 2);
         }
     }
 
     private void OnClosed(ConnectionClosedEvent e)
     {
-        // UI-SPEC line 373 + Toast Copywriting §Deliberate silence:
-        // user-initiated disconnect emits NO toast (D-08 extends to "no toasts
-        // for user-directed actions" — closing a tab is self-evident).
+        // D-08: no toast for something the person just did themselves.
         if (e.Reason == DisconnectReason.UserInitiated) return;
-
-        _stack.Push(
-            "Disconnected",
-            $"Disconnected from {e.Connection.Hostname}.",
-            ControlAppearance.Info,
-            SymbolRegular.Info24,
-            TimeSpan.FromSeconds(3));
+        Info("Disconnected", $"Disconnected from {e.Connection.Hostname}.", seconds: 3);
     }
 
     private void OnReconnecting(ReconnectingEvent e)
     {
-        _reconnectingIds.Add(e.Connection.Id);
-
-        // UI-SPEC line 375: Warning sticky "Reconnecting" — sticky until
-        // Established/Failed fires, or user dismisses.
-        _stack.Push(
+        EndReconnecting(e.Connection.Id);
+        if (IsOnScreen(e.Connection)) return;
+        _reconnecting[e.Connection.Id] = _stack.Push(
             "Reconnecting",
             $"Connection to {e.Connection.Hostname} lost — attempt {e.Attempt}/20.",
             ControlAppearance.Caution,
@@ -96,40 +73,49 @@ public sealed class ToastSubscriptionService
             duration: null);
     }
 
+    private void OnTabStateChanged(TabStateChangedEvent e)
+    {
+        // Retrying stopped: it ran out of attempts or was cancelled. The overlay says so.
+        if (e.State == TabState.Error) EndReconnecting(e.ConnectionId);
+    }
+
     private void OnFailed(ConnectionFailedEvent e)
     {
-        // Clear reconnect state — a Failed event terminates the reconnect loop, so a later
-        // ConnectionEstablishedEvent (user retry) should not appear as "Reconnected".
-        _reconnectingIds.Remove(e.Connection.Id);
+        // One failed try out of twenty is not news, and the overlay is counting them.
+        if (e.IsReconnectAttempt) return;
 
-        // UI-SPEC line 376: Error sticky "Connection failed".
+        EndReconnecting(e.Connection.Id);
         _stack.Push(
             "Connection failed",
-            $"Could not connect to {e.Connection.Hostname}. {e.Reason}.",
+            $"Could not connect to {e.Connection.Hostname}. {e.Reason.TrimEnd('.')}.",
             ControlAppearance.Danger,
             SymbolRegular.ErrorCircle24,
             duration: null);
     }
 
-    private void OnUpdateAvailable(UpdateAvailableEvent e)
-    {
-        // UI-SPEC line 377: Info sticky "Update available".
+    private void OnUpdateAvailable(UpdateAvailableEvent e) =>
         _stack.Push(
             "Update available",
             $"Deskbridge {e.Version} is ready to install.",
             ControlAppearance.Info,
             SymbolRegular.Info24,
             duration: null);
+
+    private void OnImported(ConnectionImportedEvent e) =>
+        Info("Import complete", $"Imported {(e.Count == 1 ? "1 connection" : $"{e.Count} connections")} from {e.Source}.", seconds: 3);
+
+    /// <summary>The open tab shows for itself that it connected or is reconnecting. A toast on top
+    /// would only cover it, and the reconnect screen's buttons with it.</summary>
+    private bool IsOnScreen(ConnectionModel connection) => _tabs.ActiveId == connection.Id;
+
+    /// <summary>Removes the "Reconnecting" toast. Returns whether there was one.</summary>
+    private bool EndReconnecting(Guid connectionId)
+    {
+        if (!_reconnecting.Remove(connectionId, out var toast)) return false;
+        toast.DismissCommand.Execute(null);
+        return true;
     }
 
-    private void OnImported(ConnectionImportedEvent e)
-    {
-        // UI-SPEC line 378: Info 3s "Import complete".
-        _stack.Push(
-            "Import complete",
-            $"Imported {e.Count} connection(s) from {e.Source}.",
-            ControlAppearance.Info,
-            SymbolRegular.Info24,
-            TimeSpan.FromSeconds(3));
-    }
+    private void Info(string title, string message, int seconds) =>
+        _stack.Push(title, message, ControlAppearance.Info, SymbolRegular.Info24, TimeSpan.FromSeconds(seconds));
 }

@@ -37,19 +37,15 @@ public sealed class SessionLockService : IDisposable
     private readonly SessionSwitchEventHandler _handler;
     private bool _disposed;
 
-    public SessionLockService(IEventBus bus, bool requireMasterPassword = true)
+    public SessionLockService(IEventBus bus)
     {
         ArgumentNullException.ThrowIfNull(bus);
         _bus = bus;
         _uiDispatcher = System.Windows.Application.Current?.Dispatcher
                         ?? Dispatcher.CurrentDispatcher;
 
-        // Phase 6.1: don't subscribe to SessionSwitch when password is disabled
-        if (!requireMasterPassword)
-        {
-            _handler = (_, _) => { }; // no-op so Dispose() is safe
-            return;
-        }
+        // Always listening. AppLockController ignores the request while no password is required,
+        // so turning the password on takes effect without a restart.
 
         // Store the delegate in a field so we can unsubscribe with the same
         // reference (static-event invocation-list equality is by delegate value,

@@ -1,9 +1,9 @@
 using System.Collections.ObjectModel;
-using System.ComponentModel.DataAnnotations;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Models;
+using Deskbridge.Core.Services;
 
 namespace Deskbridge.ViewModels;
 
@@ -14,11 +14,18 @@ public record CredentialModeOption(CredentialMode Value, string DisplayName)
     public override string ToString() => DisplayName;
 }
 
-public partial class ConnectionEditorViewModel : ObservableValidator
+/// <summary>What happens to an already saved password when the editor is saved.</summary>
+public enum SavedPasswordAction { Keep, Replace, Remove }
+
+public partial class ConnectionEditorViewModel : ObservableObject
 {
+    /// <summary>What Windows accepts as a remote desktop size.</summary>
+    private const int MinDesktopSize = 200, MaxDesktopSize = 8192;
+
     private readonly IConnectionStore _connectionStore;
     private readonly ICredentialService _credentialService;
     private string _password = string.Empty;
+    private string _confirmation = string.Empty;
 
     public ConnectionEditorViewModel(
         IConnectionStore connectionStore,
@@ -31,25 +38,19 @@ public partial class ConnectionEditorViewModel : ObservableValidator
     // --- General tab ---
 
     [ObservableProperty]
-    [Required]
     public partial string Name { get; set; } = string.Empty;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSave))]
-    [NotifyPropertyChangedFor(nameof(HostnameError))]
-    [Required]
     public partial string Hostname { get; set; } = string.Empty;
 
-    public bool CanSave => !string.IsNullOrWhiteSpace(Hostname);
-
-    public string HostnameError =>
-        string.IsNullOrWhiteSpace(Hostname) ? "Hostname is required" : string.Empty;
-
+    // Text, so that something that is no number reaches Validate and gets a message.
     [ObservableProperty]
-    public partial int Port { get; set; } = 3389;
+    public partial string Port { get; set; } = "3389";
 
     [ObservableProperty]
     public partial Guid? GroupId { get; set; }
+
+    partial void OnGroupIdChanged(Guid? value) => ComputeInheritedFromMessage();
 
     [ObservableProperty]
     public partial ObservableCollection<GroupDisplayItem> AvailableGroups { get; set; } = [];
@@ -61,8 +62,9 @@ public partial class ConnectionEditorViewModel : ObservableValidator
     [NotifyPropertyChangedFor(nameof(IsCredentialFieldsVisible))]
     [NotifyPropertyChangedFor(nameof(IsInheritInfoBarVisible))]
     [NotifyPropertyChangedFor(nameof(IsPromptInfoBarVisible))]
-    [NotifyPropertyChangedFor(nameof(ShowPasswordSavedButton))]
-    [NotifyPropertyChangedFor(nameof(ShowPasswordOptions))]
+    [NotifyPropertyChangedFor(nameof(PromptMessage))]
+    [NotifyPropertyChangedFor(nameof(ShowPasswordSaved))]
+    [NotifyPropertyChangedFor(nameof(ShowPasswordRemoved))]
     [NotifyPropertyChangedFor(nameof(ShowPasswordFields))]
     public partial CredentialMode CredentialMode { get; set; } = CredentialMode.Inherit;
 
@@ -91,100 +93,61 @@ public partial class ConnectionEditorViewModel : ObservableValidator
     public bool IsInheritInfoBarVisible => CredentialMode == CredentialMode.Inherit;
     public bool IsPromptInfoBarVisible => CredentialMode == CredentialMode.Prompt;
 
-    // --- Change Password UX state (UX-01) ---
-    // Layer 1: "Password saved" button (default when password exists)
-    // Layer 2: "Change Password" + "Clear Password" + undo button
-    // Layer 3: Password + confirm fields (after clicking Change Password)
+    public string PromptMessage => "You will be asked for credentials each time you connect."
+        + (HasStoredPassword ? " The saved password is removed when you save." : "");
+
+    // --- Saved password (UX-01) ---
+    // With a password saved: a line that says so, with buttons to change or remove it. Neither does
+    // anything until Save.
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowPasswordSavedButton))]
-    [NotifyPropertyChangedFor(nameof(ShowPasswordOptions))]
+    [NotifyPropertyChangedFor(nameof(ShowPasswordSaved))]
+    [NotifyPropertyChangedFor(nameof(ShowPasswordRemoved))]
     [NotifyPropertyChangedFor(nameof(ShowPasswordFields))]
-    public partial bool IsShowingPasswordOptions { get; set; }
+    [NotifyPropertyChangedFor(nameof(ShowKeepPassword))]
+    public partial SavedPasswordAction PasswordAction { get; private set; } = SavedPasswordAction.Keep;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowPasswordSavedButton))]
-    [NotifyPropertyChangedFor(nameof(ShowPasswordOptions))]
-    [NotifyPropertyChangedFor(nameof(ShowPasswordFields))]
-    public partial bool IsChangingPassword { get; set; }
+    public bool ShowPasswordSaved =>
+        IsCredentialFieldsEnabled && HasStoredPassword && PasswordAction == SavedPasswordAction.Keep;
 
-    [ObservableProperty]
-    public partial string PasswordMismatchError { get; set; } = string.Empty;
-
-    public bool ShowPasswordSavedButton =>
-        HasStoredPassword && !IsShowingPasswordOptions && !IsChangingPassword && IsCredentialFieldsEnabled;
-
-    public bool ShowPasswordOptions =>
-        HasStoredPassword && IsShowingPasswordOptions && !IsChangingPassword && IsCredentialFieldsEnabled;
+    public bool ShowPasswordRemoved =>
+        IsCredentialFieldsEnabled && HasStoredPassword && PasswordAction == SavedPasswordAction.Remove;
 
     public bool ShowPasswordFields =>
-        IsCredentialFieldsEnabled && (!HasStoredPassword || IsChangingPassword);
+        IsCredentialFieldsEnabled && (!HasStoredPassword || PasswordAction == SavedPasswordAction.Replace);
+
+    /// <summary>The way back out of changing a saved password.</summary>
+    public bool ShowKeepPassword => HasStoredPassword && PasswordAction == SavedPasswordAction.Replace;
 
     [RelayCommand]
-    private void ShowPasswordActions()
-    {
-        IsShowingPasswordOptions = true;
-    }
+    private void ChangePassword() => PasswordAction = SavedPasswordAction.Replace;
 
     [RelayCommand]
-    private void StartPasswordChange()
-    {
-        HasStoredPassword = false;
-        _password = string.Empty;
-        IsChangingPassword = true;
-        IsShowingPasswordOptions = false;
-    }
+    private void RemovePassword() => PasswordAction = SavedPasswordAction.Remove;
 
     [RelayCommand]
-    private void CancelPasswordChange()
-    {
-        IsChangingPassword = false;
-        IsShowingPasswordOptions = false;
-        PasswordMismatchError = string.Empty;
-    }
-
-    [RelayCommand]
-    private void ClearPassword()
-    {
-        HasStoredPassword = false;
-        IsChangingPassword = false;
-        IsShowingPasswordOptions = false;
-        _password = string.Empty;
-        PasswordMismatchError = string.Empty;
-    }
-
-    /// <summary>
-    /// Validates that password and confirmation match when changing password.
-    /// Called by code-behind before SetPassword.
-    /// </summary>
-    public bool ValidatePasswordMatch(string password, string confirm)
-    {
-        if (!IsChangingPassword)
-            return true;
-
-        if (string.IsNullOrEmpty(password) && string.IsNullOrEmpty(confirm) && HasStoredPassword)
-            return true;
-
-        if (password != confirm)
-        {
-            PasswordMismatchError = "Passwords do not match";
-            return false;
-        }
-
-        PasswordMismatchError = string.Empty;
-        return true;
-    }
+    private void KeepPassword() => PasswordAction = SavedPasswordAction.Keep;
 
     // --- Display tab ---
 
     [ObservableProperty]
-    public partial int? DisplayWidth { get; set; }
+    public partial string? DisplayWidth { get; set; }
 
     [ObservableProperty]
-    public partial int? DisplayHeight { get; set; }
+    public partial string? DisplayHeight { get; set; }
 
     [ObservableProperty]
     public partial bool SmartSizing { get; set; } = true;
+
+    // --- Advanced tab ---
+
+    /// <summary>RDP server authentication level 2: ask before connecting to a server that can't prove who it is.</summary>
+    [ObservableProperty]
+    public partial bool WarnIfNotVerified { get; set; } = true;
+
+    /// <summary>CredSSP. Servers other than Windows, xrdp for example, need it off.</summary>
+    [ObservableProperty]
+    public partial bool UseNetworkLevelAuthentication { get; set; } = true;
 
     // --- Notes tab ---
 
@@ -194,8 +157,15 @@ public partial class ConnectionEditorViewModel : ObservableValidator
     // --- State ---
 
     public bool IsNewConnection { get; set; }
-    public string DialogTitle => IsNewConnection ? "New Connection" : "Edit Connection";
+    public string DialogTitle => IsNewConnection ? "New connection" : "Edit connection";
     public Guid ConnectionId { get; set; }
+
+    /// <summary>Why the last Save was refused. Shown under all tabs.</summary>
+    [ObservableProperty]
+    public partial string? Error { get; set; }
+
+    /// <summary>True once the connection itself is in the file, even if the password was refused.</summary>
+    public bool IsSaved { get; private set; }
 
     // --- Credential mode change handler ---
 
@@ -210,43 +180,48 @@ public partial class ConnectionEditorViewModel : ObservableValidator
     // --- Password handling (not stored in ViewModel as observable property per T-03-09) ---
 
     /// <summary>
-    /// True when a password is already stored in Windows Credential Manager for
-    /// this connection. Used by the dialog code-behind to show placeholder dots
-    /// in the password field (matching the quick properties panel pattern).
+    /// True when a password is already stored in Windows Credential Manager for this connection.
+    /// The password itself is never loaded into the editor.
     /// </summary>
-    private bool _hasStoredPassword;
-    public bool HasStoredPassword
-    {
-        get => _hasStoredPassword;
-        private set
-        {
-            if (SetProperty(ref _hasStoredPassword, value))
-            {
-                OnPropertyChanged(nameof(ShowPasswordSavedButton));
-                OnPropertyChanged(nameof(ShowPasswordOptions));
-                OnPropertyChanged(nameof(ShowPasswordFields));
-            }
-        }
-    }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PromptMessage))]
+    [NotifyPropertyChangedFor(nameof(ShowPasswordSaved))]
+    [NotifyPropertyChangedFor(nameof(ShowPasswordRemoved))]
+    [NotifyPropertyChangedFor(nameof(ShowPasswordFields))]
+    [NotifyPropertyChangedFor(nameof(ShowKeepPassword))]
+    public partial bool HasStoredPassword { get; private set; }
 
-    public void SetPassword(string password)
+    /// <summary>The password as typed, twice. Copied from the password boxes just before saving.</summary>
+    public void SetPassword(string password, string confirmation)
     {
         _password = password;
+        _confirmation = confirmation;
     }
 
     // --- Validation ---
 
+    /// <summary>Fills <see cref="Error"/> with the first thing that is wrong. True when nothing is.</summary>
     public bool Validate()
     {
-        ValidateAllProperties();
+        Error = string.IsNullOrWhiteSpace(Hostname) ? "Enter a hostname or IP address."
+            : ParsePort(Port) is null ? "The port must be a number between 1 and 65535."
+            : ShowPasswordFields && _password != _confirmation ? "The two passwords are not the same."
+            : ParseDesktopSize() is null ? $"Enter both a width and a height between {MinDesktopSize} and {MaxDesktopSize}, or leave both empty."
+            : null;
+        return Error is null;
+    }
 
-        if (string.IsNullOrWhiteSpace(Hostname))
-            return false;
+    private static int? ParsePort(string? text) =>
+        int.TryParse(text?.Trim(), out var port) && port is >= 1 and <= 65535 ? port : null;
 
-        if (Port < 1 || Port > 65535)
-            return false;
-
-        return !HasErrors;
+    /// <summary>Null when the two size fields make no sense. Both empty is fine.</summary>
+    private (int? Width, int? Height)? ParseDesktopSize()
+    {
+        if (string.IsNullOrWhiteSpace(DisplayWidth) && string.IsNullOrWhiteSpace(DisplayHeight)) return (null, null);
+        return int.TryParse(DisplayWidth?.Trim(), out var width) && width is >= MinDesktopSize and <= MaxDesktopSize
+            && int.TryParse(DisplayHeight?.Trim(), out var height) && height is >= MinDesktopSize and <= MaxDesktopSize
+            ? (width, height)
+            : null;
     }
 
     // --- Initialize ---
@@ -261,29 +236,24 @@ public partial class ConnectionEditorViewModel : ObservableValidator
             ConnectionId = existing.Id;
             Name = existing.Name;
             Hostname = existing.Hostname;
-            Port = existing.Port;
+            Port = existing.Port.ToString();
             GroupId = existing.GroupId;
             CredentialMode = existing.CredentialMode;
             Notes = existing.Notes;
 
             if (existing.DisplaySettings is not null)
             {
-                DisplayWidth = existing.DisplaySettings.Width;
-                DisplayHeight = existing.DisplaySettings.Height;
+                DisplayWidth = existing.DisplaySettings.Width?.ToString();
+                DisplayHeight = existing.DisplaySettings.Height?.ToString();
                 SmartSizing = existing.DisplaySettings.SmartSizing;
             }
 
-            // Username/domain always come from the model — it's the single source
-            // of truth, updated by both the editor and quick properties panel.
-            // CredentialManager is only queried for HasStoredPassword (the password
-            // itself is never loaded into the ViewModel).
-            if (existing.CredentialMode == CredentialMode.Own)
-            {
-                Username = existing.Username;
-                Domain = existing.Domain;
-                var cred = _credentialService.GetForConnection(existing);
-                HasStoredPassword = cred is not null && !string.IsNullOrEmpty(cred.Password);
-            }
+            WarnIfNotVerified = existing.AuthenticationLevel != 0;
+            UseNetworkLevelAuthentication = existing.EnableCredSspSupport;
+            Username = existing.Username;
+            Domain = existing.Domain;
+            HasStoredPassword = _credentialService.GetForConnection(existing) is { } login
+                && !string.IsNullOrEmpty(login.Password);
 
             // Compute inherited message for Inherit mode
             if (existing.CredentialMode == CredentialMode.Inherit)
@@ -303,69 +273,70 @@ public partial class ConnectionEditorViewModel : ObservableValidator
 
     // --- Save ---
 
-    public ConnectionModel Save()
+    /// <summary>
+    /// Writes the connection, then the password. Returns false with <see cref="Error"/> set when
+    /// something could not be saved; the dialog then stays open.
+    /// </summary>
+    public bool Save()
     {
-        var connection = _connectionStore.GetById(ConnectionId) ?? new ConnectionModel { Id = ConnectionId };
+        if (!Validate()) return false;
+        var size = ParseDesktopSize()!.Value;
 
-        connection.Name = string.IsNullOrWhiteSpace(Name) ? Hostname : Name;
-        connection.Hostname = Hostname;
-        connection.Port = Port;
+        // A copy: if writing fails, the connection in use must still be the saved one.
+        var before = _connectionStore.GetById(ConnectionId);
+        var connection = before?.Clone() ?? new ConnectionModel { Id = ConnectionId };
+
+        connection.Hostname = Hostname.Trim();
+        connection.Name = string.IsNullOrWhiteSpace(Name) ? connection.Hostname : Name.Trim();
+        connection.Port = ParsePort(Port)!.Value;
+        if (before is null || before.GroupId != GroupId)
+            connection.SortOrder = ConnectionTree.SortOrderForNewItem(_connectionStore, GroupId);
         connection.GroupId = GroupId;
         connection.CredentialMode = CredentialMode;
-        connection.Username = Username;
-        connection.Domain = Domain?.TrimEnd('\\');
+        (connection.Username, connection.Domain) = StoredLogin.Clean(Username, Domain);
         connection.Notes = Notes;
-        connection.UpdatedAt = DateTime.UtcNow;
-
-        if (IsNewConnection)
-        {
-            connection.CreatedAt = DateTime.UtcNow;
-        }
-
+        connection.EnableCredSspSupport = UseNetworkLevelAuthentication;
+        if (WarnIfNotVerified != (connection.AuthenticationLevel != 0))
+            connection.AuthenticationLevel = WarnIfNotVerified ? 2u : 0u;
         connection.DisplaySettings = new DisplaySettings
         {
-            Width = DisplayWidth,
-            Height = DisplayHeight,
+            Width = size.Width,
+            Height = size.Height,
             SmartSizing = SmartSizing
         };
 
-        // Store credentials when mode is Own.
-        // Two cases: (a) user entered a new password, (b) user changed username/domain
-        // without re-entering password -- read existing password from CredentialManager
-        // and re-store with updated fields. Without (b), domain/username edits silently
-        // fail to propagate to CredentialManager (the stale credential persists and
-        // ResolveCredentialsStage overwrites the model at connect time).
-        if (CredentialMode == CredentialMode.Own)
+        try
         {
-            var passwordToStore = _password;
-
-            if (string.IsNullOrEmpty(passwordToStore) && HasStoredPassword)
-            {
-                // Read existing password from CredentialManager so we can re-store
-                // with updated username/domain.
-                var existing = _credentialService.GetForConnection(connection);
-                passwordToStore = existing?.Password ?? string.Empty;
-            }
-
-            if (!string.IsNullOrEmpty(passwordToStore))
-            {
-                try
-                {
-                    _credentialService.StoreForConnection(connection, Username ?? string.Empty, Domain, passwordToStore);
-                }
-                catch (Exception ex)
-                {
-                    Serilog.Log.Error(ex, "Failed to store credentials for connection {ConnectionId}", connection.Id);
-                }
-            }
+            _connectionStore.Save(connection);
         }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Connection {ConnectionId} could not be saved", connection.Id);
+            Error = "Not saved: the connections file could not be written.";
+            return false;
+        }
+        IsSaved = true;
 
-        _connectionStore.Save(connection);
-
-        // Clear password from memory after use
-        _password = string.Empty;
-
-        return connection;
+        try
+        {
+            if (ShowPasswordFields && _password.Length > 0)
+                _credentialService.StoreForConnection(connection, connection.Username ?? "", connection.Domain, _password);
+            else if (ShowPasswordRemoved)
+                StoredLogin.Remove(_credentialService, connection);
+            else
+                StoredLogin.Sync(_credentialService, connection);
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Failed to update the login of connection {ConnectionId}", connection.Id);
+            Error = "The connection is saved, but Windows Credential Manager did not accept the password change.";
+            return false;
+        }
+        finally
+        {
+            _password = _confirmation = string.Empty;
+        }
+        return true;
     }
 
     // --- Private helpers ---
@@ -375,7 +346,7 @@ public partial class ConnectionEditorViewModel : ObservableValidator
         var groups = _connectionStore.GetGroups();
         var items = new ObservableCollection<GroupDisplayItem>
         {
-            new(null, "(Root)", 0)
+            new(null, "(No group)", 0)
         };
 
         // Build a parent->children lookup (use string key to avoid nullable Guid constraint)

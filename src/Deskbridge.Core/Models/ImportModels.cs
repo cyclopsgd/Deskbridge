@@ -11,7 +11,10 @@ public record ImportedNode(
     string? Domain,
     Protocol Protocol,
     string? Description,
-    IReadOnlyList<ImportedNode> Children);
+    IReadOnlyList<ImportedNode> Children,
+    string? ProtocolName = null,
+    uint AuthenticationLevel = 2,
+    bool EnableCredSspSupport = true);
 
 public record ImportResult(
     IReadOnlyList<ImportedNode> RootNodes,
@@ -50,28 +53,20 @@ public record FailedImport(
     string Detail);
 
 /// <summary>
-/// User decision for a duplicate hostname encountered during import.
-/// Lifted into Deskbridge.Core.Models from the obsolete copy in ImportWizardViewModel.cs
-/// (the duplicate at the view-tier will be removed by Plan 22-02).
+/// What to do with a connection that is already in the list (same hostname and port): leave the
+/// one in the list alone, replace its details, or add a second one with "(imported)" in its name.
 /// </summary>
 public enum DuplicateAction { Skip, Overwrite, Rename }
 
 /// <summary>
-/// Per-hostname duplicate resolution supplied by the user before the executor runs.
-/// </summary>
-public record DuplicateResolution(
-    string Hostname,
-    DuplicateAction Action);
-
-/// <summary>
 /// Inputs for <c>IImportExecutor.PrepareAsync</c>. Carries the already-parsed
-/// node tree, the existing store snapshot, and the per-hostname duplicate resolutions.
+/// node tree, the existing store snapshot, and what to do with duplicates.
 /// </summary>
 public record ImportRequest(
     IReadOnlyList<ImportedNode> CheckedNodes,
     IReadOnlyList<ConnectionModel> ExistingConnections,
     IReadOnlyList<ConnectionGroup> ExistingGroups,
-    IReadOnlyList<DuplicateResolution> Resolutions);
+    DuplicateAction Duplicates);
 
 /// <summary>
 /// Output of the prepare loop — ready for the VM to hand to

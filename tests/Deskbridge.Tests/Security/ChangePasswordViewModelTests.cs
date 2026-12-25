@@ -156,7 +156,7 @@ public sealed class ChangePasswordViewModelTests
         svc.GetAuthMode().Returns("password");
         var vm = new ChangePasswordViewModel(svc);
 
-        vm.Title.Should().Be("Change Password");
+        vm.Title.Should().Be("Change password");
     }
 
     // --------------------------------------------------------------------

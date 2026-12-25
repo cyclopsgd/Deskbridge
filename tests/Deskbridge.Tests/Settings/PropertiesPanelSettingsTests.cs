@@ -6,12 +6,8 @@ namespace Deskbridge.Tests.Settings;
 public class PropertiesPanelSettingsTests
 {
     [Fact]
-    public void PropertiesPanelRecord_DefaultValues_BothExpanded()
-    {
-        var record = PropertiesPanelRecord.Default;
-        record.IsConnectionCardExpanded.Should().BeTrue();
-        record.IsCredentialsCardExpanded.Should().BeTrue();
-    }
+    public void PropertiesPanelRecord_Default_HasNoClosedFolders() =>
+        PropertiesPanelRecord.Default.CollapsedGroups.Should().BeNull();
 
     [Fact]
     public void AppSettings_Default_PropertiesPanel_IsNull()
@@ -22,27 +18,33 @@ public class PropertiesPanelSettingsTests
         settings.PropertiesPanel.Should().BeNull();
     }
 
-    [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void PropertiesPanelRecord_Roundtrip_PreservesState(
-        bool connExpanded, bool credExpanded)
+    [Fact]
+    public void PropertiesPanelRecord_Roundtrip_PreservesClosedFolders()
     {
+        Guid[] closed = [Guid.NewGuid(), Guid.NewGuid()];
         var original = new AppSettings(
             WindowStateRecord.Default,
             SecuritySettingsRecord.Default,
             UpdateSettingsRecord.Default,
-            new PropertiesPanelRecord(connExpanded, credExpanded));
+            new PropertiesPanelRecord(closed));
 
         var json = JsonSerializer.Serialize(original, AppSettingsContext.Default.AppSettings);
         var deserialized = JsonSerializer.Deserialize(json, AppSettingsContext.Default.AppSettings);
 
-        deserialized.Should().NotBeNull();
-        deserialized!.PropertiesPanel.Should().NotBeNull();
-        deserialized.PropertiesPanel!.IsConnectionCardExpanded.Should().Be(connExpanded);
-        deserialized.PropertiesPanel.IsCredentialsCardExpanded.Should().Be(credExpanded);
+        deserialized!.PropertiesPanel!.CollapsedGroups.Should().Equal(closed);
+    }
+
+    [Fact]
+    public void AFileFromWhenThereWasAPropertiesPanel_KeepsItsClosedFolders()
+    {
+        var closed = Guid.NewGuid();
+        var json = $$"""
+        { "propertiesPanel": { "isConnectionCardExpanded": false, "isCredentialsCardExpanded": true, "collapsedGroups": ["{{closed}}"] } }
+        """;
+
+        var settings = JsonSerializer.Deserialize(json, AppSettingsContext.Default.AppSettings);
+
+        settings!.PropertiesPanel!.CollapsedGroups.Should().Equal(closed);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using Deskbridge.ViewModels;
@@ -10,23 +11,14 @@ public partial class ConnectionTreeControl : UserControl
 {
     private readonly ConnectionTreeViewModel _viewModel;
 
-    // Persist user-resized panel height across collapse/expand cycles. See
-    // WPF-TREEVIEW-PATTERNS.md Section 3 — GridSplitter writes pixel values
-    // with GridUnitType.Star (dotnet/wpf#4392), so we capture ActualHeight
-    // in DragCompleted rather than binding RowDefinition.Height directly.
-    //
-    // Row 3 now contains BOTH the 28px header and the body, so heights below
-    // include the header strip. Collapsed = HeaderHeight (28). Expanded min =
-    // HeaderHeight + ~80px of body = 108.
-    private const double HeaderHeight = 28;
-    private const double MinExpandedPanelHeight = 108;
-    private GridLength _savedPanelHeight = new(290, GridUnitType.Pixel);
-
     public ConnectionTreeControl(ConnectionTreeViewModel viewModel)
     {
         _viewModel = viewModel;
         DataContext = viewModel;
         InitializeComponent();
+
+        // handledEventsToo: the rows mark the arrow keys as handled when they act on them.
+        ConnectionTree.AddHandler(KeyDownEvent, new KeyEventHandler(TreeView_KeyDown), handledEventsToo: true);
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -36,7 +28,6 @@ public partial class ConnectionTreeControl : UserControl
     {
         _viewModel.LoadTree();
         UpdateEmptyState();
-        UpdateQuickPropertiesRowHeight();
 
         // Track RootItems changes for empty state visibility
         _subscribedRootItems = _viewModel.RootItems;
@@ -71,15 +62,6 @@ public partial class ConnectionTreeControl : UserControl
             _subscribedRootItems = _viewModel.RootItems;
             _subscribedRootItems.CollectionChanged += RootItems_CollectionChanged;
         }
-        else if (e.PropertyName == nameof(ConnectionTreeViewModel.IsQuickPropertiesExpanded))
-        {
-            UpdateQuickPropertiesRowHeight();
-        }
-        else if (e.PropertyName == nameof(ConnectionTreeViewModel.HasStoredCredential)
-              || e.PropertyName == nameof(ConnectionTreeViewModel.PrimarySelectedItem))
-        {
-            UpdatePasswordFieldVisibility();
-        }
     }
 
     private void RootItems_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -89,47 +71,12 @@ public partial class ConnectionTreeControl : UserControl
 
     private void UpdateEmptyState()
     {
-        EmptyStateOverlay.Visibility = _viewModel.RootItems.Count == 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-    }
+        var empty = _viewModel.RootItems.Count == 0;
+        var searching = !string.IsNullOrWhiteSpace(_viewModel.SearchText);
+        EmptyStateOverlay.Visibility = Show(empty && !searching);
+        NoMatchesText.Visibility = Show(empty && searching);
 
-    /// <summary>
-    /// Expand/collapse the combined quick-properties row. Row 3 holds both the
-    /// 28px header (always visible) and the body (toggled via Visibility). On
-    /// collapse we save the current height so re-expanding restores the user's
-    /// preferred size, and shrink the row to HeaderHeight.
-    /// </summary>
-    private void UpdateQuickPropertiesRowHeight()
-    {
-        if (_viewModel.IsQuickPropertiesExpanded)
-        {
-            QuickPropertiesRow.MinHeight = MinExpandedPanelHeight;
-            QuickPropertiesRow.Height = _savedPanelHeight;
-        }
-        else
-        {
-            // Save current height before collapsing (only if not already collapsed)
-            double actual = QuickPropertiesRow.ActualHeight;
-            if (actual >= MinExpandedPanelHeight)
-                _savedPanelHeight = new GridLength(actual, GridUnitType.Pixel);
-
-            QuickPropertiesRow.MinHeight = HeaderHeight;
-            QuickPropertiesRow.Height = new GridLength(HeaderHeight, GridUnitType.Pixel);
-        }
-    }
-
-    /// <summary>
-    /// Persist user-resized panel height after a GridSplitter drag completes.
-    /// Critical: read ActualHeight, not RowDefinition.Height — dotnet/wpf#4392
-    /// causes GridSplitter to write GridUnitType.Star values that corrupt the
-    /// stored GridLength.
-    /// </summary>
-    private void PanelSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
-    {
-        double actual = QuickPropertiesRow.ActualHeight;
-        if (actual >= MinExpandedPanelHeight)
-            _savedPanelHeight = new GridLength(actual, GridUnitType.Pixel);
+        static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // --- Keyboard shortcuts in TreeView ---
@@ -148,7 +95,7 @@ public partial class ConnectionTreeControl : UserControl
                 break;
 
             case Key.Enter:
-                // Enter on connection: Connect (stub). On group: toggle expand/collapse.
+                // Enter on connection: connect. On group: open or close it.
                 if (_viewModel.PrimarySelectedItem is GroupTreeItemViewModel group)
                 {
                     group.IsExpanded = !group.IsExpanded;
@@ -161,7 +108,7 @@ public partial class ConnectionTreeControl : UserControl
                 }
                 break;
 
-            case Key.C when Keyboard.Modifiers.HasFlag(ModifierKeys.Control):
+            case Key.C when e.KeyboardDevice.Modifiers == ModifierKeys.Control:
                 // Ctrl+C: Copy hostname of PrimarySelectedItem
                 if (_viewModel.PrimarySelectedItem is ConnectionTreeItemViewModel connForCopy)
                 {
@@ -170,21 +117,38 @@ public partial class ConnectionTreeControl : UserControl
                 }
                 break;
 
-            case Key.Escape:
-                // Escape: Deselect all (snapshot SelectedItems before iterating — IsSelected
-                // setters shouldn't mutate the collection today but defense-in-depth is cheap).
+            case Key.F2:
+                if (_viewModel.PrimarySelectedItem is { } toEdit)
                 {
-                    var snapshot = _viewModel.SelectedItems.ToList();
-                    foreach (var item in snapshot)
-                    {
-                        item.IsSelected = false;
-                    }
+                    _viewModel.EditItemCommand.Execute(toEdit);
+                    e.Handled = true;
                 }
-                _viewModel.SelectedItems.Clear();
-                _viewModel.PrimarySelectedItem = null;
+                break;
+
+            case Key.Apps:
+            case Key.System when e.SystemKey == Key.F10 && e.KeyboardDevice.Modifiers == ModifierKeys.Shift:
+                // WPF opens the menu of the row that has the keyboard, right after this.
+                if (Keyboard.FocusedElement is TreeViewItem { DataContext: TreeItemViewModel item } row)
+                    row.ContextMenu = BuildMenu(item);
+                break;
+
+            case Key.Escape:
+                _viewModel.SelectOnly(null);
                 e.Handled = true;
                 break;
         }
+    }
+
+    /// <summary>
+    /// The arrow keys move WPF's own selection. This makes the app's selection follow, so that
+    /// Enter, F2 and Delete act on the row the keyboard is on.
+    /// </summary>
+    private void TreeView_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right or Key.Home or Key.End
+            or Key.PageUp or Key.PageDown)) return;
+        if (Keyboard.FocusedElement is not TreeViewItem { DataContext: TreeItemViewModel item }) return;
+        if (item != _viewModel.PrimarySelectedItem || _viewModel.SelectedItems.Count != 1) _viewModel.SelectOnly(item);
     }
 
     // --- Double-click: connect (or toggle group expand) ---
@@ -192,6 +156,8 @@ public partial class ConnectionTreeControl : UserControl
     private void TreeView_PreviewMouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is not DependencyObject dblClickSource) return;
+        // Two quick clicks on the arrow or on one of the row's buttons are just that.
+        if (FindAncestor<ButtonBase>(dblClickSource) is not null) return;
         var treeViewItem = FindAncestor<TreeViewItem>(dblClickSource);
         if (treeViewItem is null) return;
 
@@ -199,7 +165,6 @@ public partial class ConnectionTreeControl : UserControl
 
         if (item is ConnectionTreeItemViewModel)
         {
-            // Double-click connection: connect (Phase 4/5 will wire this to the RDP pipeline)
             _viewModel.ConnectCommand.Execute(item);
             e.Handled = true;
         }
@@ -211,81 +176,63 @@ public partial class ConnectionTreeControl : UserControl
         }
     }
 
-    // --- Right-click: assign context menu dynamically ---
+    // --- A row's menu: right-click, the "…" button, or the menu key ---
 
     private void TreeView_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is not DependencyObject rightClickSource) return;
-        var treeViewItem = FindAncestor<TreeViewItem>(rightClickSource);
-        if (treeViewItem is null) return;
+        if (e.OriginalSource is not DependencyObject source || FindAncestor<TreeViewItem>(source) is not { } row) return;
+        if (row.DataContext is not TreeItemViewModel item) return;
 
-        if (treeViewItem.DataContext is not TreeItemViewModel item) return;
+        // WPF opens it when the button is released.
+        row.ContextMenu = BuildMenu(item);
+        row.Focus();
+    }
 
-        // Select the item if not already in selection
-        if (!item.IsSelected)
+    private void RowMenuButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TreeItemViewModel item } button) OpenBelow(BuildMenu(item), button);
+    }
+
+    private void AddButton_Click(object sender, RoutedEventArgs e) => OpenBelow(AddButton.ContextMenu!, AddButton);
+
+    private static void OpenBelow(ContextMenu menu, FrameworkElement button)
+    {
+        menu.PlacementTarget = button;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    /// <summary>
+    /// The menu for a row, or for the whole selection when the row is one of several selected.
+    /// Selects the row if it isn't yet.
+    ///
+    /// <para>The menus are x:Shared="False" resources, so this is a new one each time. Its commands
+    /// come from the tree's view model through DataContext, and their parameter is the item of the
+    /// element it opens on, through PlacementTarget. A binding that looks for the TreeView finds
+    /// nothing, because a menu is not in the window's visual tree.</para>
+    /// </summary>
+    private ContextMenu BuildMenu(TreeItemViewModel item)
+    {
+        if (!item.IsSelected) _viewModel.SelectOnly(item);
+
+        var several = _viewModel.SelectedItems.Count > 1;
+        var menu = (ContextMenu)FindResource(
+            several ? "MultiSelectContextMenu"
+            : item is GroupTreeItemViewModel ? "GroupContextMenu"
+            : "ConnectionContextMenu");
+        menu.DataContext = _viewModel;
+        PopulateMoveToSubmenu(menu);
+
+        if (several)
         {
-            // Deselect others (snapshot to avoid modification during enumeration) and select this one
-            var snapshot = _viewModel.SelectedItems.ToList();
-            foreach (var sel in snapshot)
-                sel.IsSelected = false;
-            _viewModel.SelectedItems.Clear();
-
-            item.IsSelected = true;
-            _viewModel.SelectedItems.Add(item);
-            _viewModel.PrimarySelectedItem = item;
+            if (menu.Items[0] is MenuItem header) header.Header = $"{_viewModel.SelectedItems.Count} items selected";
         }
-
-        // Determine which context menu to show
-        //
-        // CONTEXT-MENU BINDING CONTRACT (see ConnectionTreeControl.xaml)
-        // -- The menus are x:Shared="False" resources; each FindResource() call returns a
-        //    FRESH ContextMenu instance.
-        // -- We set menu.DataContext = _viewModel (the tree VM). MenuItem Command bindings
-        //    resolve against the tree VM via inherited DataContext. CommandParameter bindings
-        //    use PlacementTarget.DataContext (i.e. the TreeViewItem's item VM).
-        // -- RelativeSource AncestorType=TreeView bindings DO NOT work here because the
-        //    menu's logical tree is rooted in the UserControl.Resources, not the TreeView.
-        if (_viewModel.SelectedItems.Count > 1)
+        else if (item is GroupTreeItemViewModel group && FindMenuItemByName(menu, "DisconnectAllMenuItem") is { } disconnectAll)
         {
-            // Multi-select context menu
-            var menu = (ContextMenu)FindResource("MultiSelectContextMenu");
-            menu.DataContext = _viewModel;
-            // Update the header item with count
-            if (menu.Items[0] is MenuItem header)
-            {
-                header.Header = $"{_viewModel.SelectedItems.Count} items selected";
-            }
-            PopulateMoveToSubmenu(menu);
-            treeViewItem.ContextMenu = menu;
+            // WPF-UI #1387: a MenuItem's IsEnabled is ignored in XAML once Command is bound.
+            disconnectAll.IsEnabled = _viewModel.GroupHasActiveSessions(group);
         }
-        else if (item is ConnectionTreeItemViewModel)
-        {
-            var menu = (ContextMenu)FindResource("ConnectionContextMenu");
-            menu.DataContext = _viewModel;
-            PopulateMoveToSubmenu(menu);
-            treeViewItem.ContextMenu = menu;
-        }
-        else if (item is GroupTreeItemViewModel group)
-        {
-            var menu = (ContextMenu)FindResource("GroupContextMenu");
-            menu.DataContext = _viewModel;
-            PopulateMoveToSubmenu(menu);
-
-            // WPF-UI #1387: a MenuItem's IsEnabled is ignored once Command is bound, so the
-            // Disconnect All enable-state must be set imperatively at build time (same approach
-            // as PopulateMoveToSubmenu disables the current-parent group item). The menus are
-            // x:Shared="False" resources, so the named element does not register in the control
-            // NameScope — locate it on the fresh instance by name. The clicked group VM is the
-            // right-click hit-test target (PlacementTarget is not yet assigned at build time).
-            var disconnectAllItem = FindMenuItemByName(menu, "DisconnectAllMenuItem");
-            if (disconnectAllItem is not null)
-                disconnectAllItem.IsEnabled = _viewModel.GroupHasActiveSessions(group);
-
-            treeViewItem.ContextMenu = menu;
-        }
-
-        treeViewItem.Focus();
-        e.Handled = false; // Let WPF show the context menu
+        return menu;
     }
 
     /// <summary>
@@ -324,10 +271,10 @@ public partial class ConnectionTreeControl : UserControl
 
         moveToItem.Items.Clear();
 
-        // Add "(Root)" option
+        // Add "(No group)" option
         var rootMenuItem = new MenuItem
         {
-            Header = "(Root)",
+            Header = "(No group)",
             Command = _viewModel.MoveToGroupCommand,
             CommandParameter = (Guid?)null,
         };
@@ -364,125 +311,6 @@ public partial class ConnectionTreeControl : UserControl
 
             moveToItem.Items.Add(groupMenuItem);
         }
-    }
-
-    // Quick properties inline edit handlers -- save on focus loss
-    //
-    // Defensive guard: exceptions from these handlers propagate back into the WPF
-    // input pipeline (PasswordBox.OnLostFocus → InputManager → Dispatcher) and
-    // terminate the process. A misconfigured credential store must not kill the
-    // UI thread. Log and swallow — the ViewModel is responsible for state, and
-    // the user can retry via the editor dialog.
-    private void QuickProperty_LostFocus(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (_viewModel.PrimarySelectedItem is ConnectionTreeItemViewModel connVm)
-            {
-                _viewModel.SaveConnectionFromQuickEdit(connVm);
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "QuickProperty_LostFocus handler threw");
-        }
-    }
-
-    private bool _suppressPasswordChanged;
-
-    private void UpdatePasswordFieldVisibility()
-    {
-        _suppressPasswordChanged = true;
-        QuickPasswordBox.Password = "";
-        _suppressPasswordChanged = false;
-        Serilog.Log.Debug(
-            "QuickPassword state: IsQuickPasswordVisible={Visible} ShowButton={Button} ShowField={Field} HasStored={Stored}",
-            _viewModel.IsQuickPasswordVisible,
-            _viewModel.ShowQuickPasswordButton,
-            _viewModel.ShowQuickPasswordField,
-            _viewModel.HasStoredCredential);
-    }
-
-    private void QuickPassword_GotFocus(object sender, RoutedEventArgs e)
-    {
-    }
-
-    private void QuickPassword_PasswordChanged(object sender, RoutedEventArgs e)
-    {
-        if (_suppressPasswordChanged) return;
-        // Save handled on LostFocus via QuickProperty_LostFocus or dedicated handler
-    }
-
-    private void QuickPassword_LostFocus(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var pw = QuickPasswordBox.Password;
-            if (!string.IsNullOrEmpty(pw))
-            {
-                _viewModel.SaveQuickPassword(pw);
-                _viewModel.RefreshStoredCredentialState();
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "QuickPassword_LostFocus handler threw");
-        }
-    }
-
-    private void QuickPasswordChange_Click(object sender, RoutedEventArgs e)
-    {
-        _viewModel.StartQuickPasswordChange();
-    }
-
-    private void QuickPasswordClear_Click(object sender, RoutedEventArgs e)
-    {
-        _viewModel.ClearQuickPassword();
-        QuickPasswordBox.Password = "";
-    }
-
-    private void QuickPasswordCancel_Click(object sender, RoutedEventArgs e)
-    {
-        _viewModel.CancelQuickPasswordChange();
-        QuickPasswordBox.Password = "";
-    }
-
-    private void QuickPasswordSave_Click(object sender, RoutedEventArgs e)
-    {
-        var pw = QuickPasswordBox.Password;
-        if (!string.IsNullOrEmpty(pw))
-        {
-            _viewModel.SaveQuickPassword(pw);
-            _viewModel.RefreshStoredCredentialState();
-        }
-        _viewModel.CancelQuickPasswordChange();
-        QuickPasswordBox.Password = "";
-    }
-
-    private void GroupQuickProperty_LostFocus(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (_viewModel.PrimarySelectedItem is GroupTreeItemViewModel groupVm)
-            {
-                _viewModel.SaveGroupFromQuickEdit(groupVm);
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "GroupQuickProperty_LostFocus handler threw");
-        }
-    }
-
-    private void ComboBox_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
-    {
-        e.Handled = true;
-        var parent = FindAncestor<System.Windows.Controls.ScrollViewer>((DependencyObject)sender);
-        parent?.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
-        {
-            RoutedEvent = UIElement.MouseWheelEvent,
-            Source = sender
-        });
     }
 
     // --- Visual tree helper ---

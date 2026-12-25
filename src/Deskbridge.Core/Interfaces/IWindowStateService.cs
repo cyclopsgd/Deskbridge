@@ -23,4 +23,11 @@ public interface IWindowStateService
     /// A kill during the write does not corrupt the final file.
     /// </summary>
     Task SaveAsync(AppSettings settings, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Changes part of the settings file: reads it, applies <paramref name="change"/> and writes it
+    /// back as one step, so two settings changed in quick succession are both kept. If the file is
+    /// there but cannot be opened, throws rather than replacing it with defaults.
+    /// </summary>
+    Task UpdateAsync(Func<AppSettings, AppSettings> change, CancellationToken cancellationToken = default);
 }

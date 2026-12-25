@@ -84,21 +84,16 @@ public sealed class HostContainerPersistenceTests
                 AppContext.BaseDirectory,
                 "../../../../../src/Deskbridge/MainWindow.xaml"));
         File.Exists(xamlPath).Should().BeTrue("MainWindow.xaml must exist on disk");
-        var text = File.ReadAllText(xamlPath);
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var window = System.Xml.Linq.XDocument.Load(xamlPath);
 
-        // Contract: HostContainer is a named Grid, and it is a child of ViewportGrid.
-        text.Should().Contain("x:Name=\"HostContainer\"",
-            "Phase 5 D-04: MainWindow.xaml must define a named persistent host container");
-
-        // Tight structural check: the HostContainer opening must appear AFTER the
-        // ViewportGrid opening and BEFORE ViewportGrid's closing tag.
-        var viewportStart = text.IndexOf("x:Name=\"ViewportGrid\"");
-        var viewportEnd = text.IndexOf("</Grid>", viewportStart);
-        var hostIdx = text.IndexOf("x:Name=\"HostContainer\"");
-        viewportStart.Should().BePositive();
-        viewportEnd.Should().BePositive();
-        hostIdx.Should().BeGreaterThan(viewportStart);
-        hostIdx.Should().BeLessThan(viewportEnd, "HostContainer must be a descendant of ViewportGrid");
+        // Contract: HostContainer is a named Grid, and it is inside ViewportGrid.
+        var viewport = window.Descendants().Should()
+            .ContainSingle(e => (string?)e.Attribute(x + "Name") == "ViewportGrid").Subject;
+        viewport.Descendants().Should()
+            .ContainSingle(e => (string?)e.Attribute(x + "Name") == "HostContainer",
+                "Phase 5 D-04: the persistent host container must be a descendant of ViewportGrid")
+            .Which.Name.LocalName.Should().Be("Grid");
     }
 
     // ---------------------------------------------------------------- behavior tests
@@ -350,13 +345,13 @@ public sealed class HostContainerPersistenceTests
             var store = Substitute.For<IConnectionStore>();
             var query = Substitute.For<IConnectionQuery>();
             var creds = Substitute.For<ICredentialService>();
-            var dialog = Substitute.For<Wpf.Ui.IContentDialogService>();
+            var dialog = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
             var snack = Substitute.For<Wpf.Ui.ISnackbarService>();
             var sp = Substitute.For<IServiceProvider>();
             var model = new ConnectionModel { Id = Guid.NewGuid(), Name = "test", Hostname = "h" };
             store.GetById(model.Id).Returns(model);
 
-            var tree = new ConnectionTreeViewModel(store, query, creds, dialog, snack, sp, bus, tabHostManager, new AirspaceSwapper(), new FakeDebouncer(), Substitute.For<IWindowStateService>());
+            var tree = new ConnectionTreeViewModel(store, query, creds, dialog, snack, sp, bus, tabHostManager, new FakeDebouncer(), Substitute.For<IWindowStateService>());
             var vm = new MainWindowViewModel(tree, tabHostManager, bus, store, new ToastStackViewModel());
 
             vm.HasNoTabs.Should().BeTrue("initial state");

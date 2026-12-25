@@ -1,0 +1,99 @@
+<UserControl x:Class="Deskbridge.Views.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:controls="clr-namespace:Deskbridge.Controls">
+
+    <UserControl.Resources>
+        <!-- WPF-UI's drop-down shows dashes for a plain value, so the lists hold small records with a name -->
+        <DataTemplate x:Key="OptionTemplate">
+            <TextBlock Text="{Binding DisplayName}" />
+        </DataTemplate>
+        <Style x:Key="OptionBoxStyle" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+            <Setter Property="MinWidth" Value="140" />
+            <Setter Property="SelectedValuePath" Value="Value" />
+            <Setter Property="ItemTemplate" Value="{StaticResource OptionTemplate}" />
+            <EventSetter Event="PreviewMouseWheel" Handler="ComboBox_PreviewMouseWheel" />
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <!-- The outer panel lines the page up with the home page -->
+        <StackPanel x:Name="PageContent" MaxWidth="1080" Margin="40,32,40,28">
+        <StackPanel MaxWidth="780" HorizontalAlignment="Left" Width="{Binding ActualWidth, ElementName=PageContent}">
+            <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}" />
+
+            <TextBlock Text="Appearance" Style="{StaticResource PageHeadingStyle}" Margin="0,20,0,10" />
+            <controls:SettingRow Symbol="TextFontSize20" Title="Text size"
+                                 Description="Changes the text everywhere in Deskbridge">
+                <ComboBox Style="{StaticResource OptionBoxStyle}" AutomationProperties.Name="Text size"
+                          ItemsSource="{Binding TextScaleOptions}"
+                          SelectedValue="{Binding TextScale}" />
+            </controls:SettingRow>
+
+            <TextBlock Text="Security" Style="{StaticResource PageHeadingStyle}" />
+            <controls:SettingSwitch Symbol="LockClosed20" Title="Password or PIN"
+                                    Description="Ask for it when Deskbridge starts and when it locks"
+                                    IsOn="{Binding RequireMasterPassword}" />
+            <StackPanel IsEnabled="{Binding IsLockControlsEnabled}">
+                <controls:SettingRow Symbol="Password20" Title="{Binding ChangePasswordLabel}"
+                                     Description="Asks for the current one first"
+                                     Visibility="{Binding IsMasterPasswordConfigured, Converter={StaticResource BoolToVisibility}}">
+                    <ui:Button Content="Change" AutomationProperties.Name="{Binding ChangePasswordLabel}"
+                               Click="ChangePassword_Click" />
+                </controls:SettingRow>
+                <controls:SettingRow Symbol="Timer20" Title="Lock when idle"
+                                     Description="Time without using Deskbridge">
+                    <ComboBox Style="{StaticResource OptionBoxStyle}" AutomationProperties.Name="Lock when idle"
+                              ItemsSource="{Binding IdleTimeOptions}"
+                              SelectedValue="{Binding AutoLockTimeoutMinutes}" />
+                </controls:SettingRow>
+                <controls:SettingSwitch Symbol="DesktopKeyboard20" Title="Stay unlocked while I work in a session"
+                                        Description="Typing in a remote desktop counts as using Deskbridge"
+                                        IsOn="{Binding CountSessionActivity}" />
+                <controls:SettingSwitch Symbol="ArrowMinimize20" Title="Lock when minimised"
+                                        Description="Locks as soon as the window goes to the taskbar"
+                                        IsOn="{Binding LockOnMinimise}" />
+            </StackPanel>
+
+            <TextBlock Text="Sessions" Style="{StaticResource PageHeadingStyle}" />
+            <controls:SettingRow Symbol="WindowMultiple20" Title="Warn about many open sessions"
+                                 Description="Too many at once can make Windows slow or unstable">
+                <ComboBox Style="{StaticResource OptionBoxStyle}" AutomationProperties.Name="Warn about many open sessions"
+                          ItemsSource="{Binding SessionLimitOptions}"
+                          SelectedValue="{Binding GdiWarningThreshold}" />
+            </controls:SettingRow>
+            <controls:SettingSwitch Symbol="ChatHelp20" Title="Ask before opening many sessions"
+                                    Description="When “Connect all” on a group would go past that number"
+                                    IsOn="{Binding ConfirmBeforeBulkOperations}" />
+
+            <TextBlock Text="Your data" Style="{StaticResource PageHeadingStyle}" />
+            <controls:SettingRow Symbol="ArrowSwap20" Title="Import and export"
+                                 Description="From mRemoteNG, or to JSON and CSV">
+                <ui:Button x:Name="TransferButton" AutomationProperties.Name="Import and export" Click="TransferButton_Click">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Choose" VerticalAlignment="Center" />
+                        <ui:SymbolIcon Symbol="ChevronDown16" FontSize="12" Margin="10,0,0,0" />
+                    </StackPanel>
+                    <ui:Button.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Import connections…" Icon="{ui:SymbolIcon ArrowImport24}"
+                                      Command="{Binding ConnectionTree.ImportCommand}" />
+                            <Separator />
+                            <MenuItem Header="Export as JSON…" Icon="{ui:SymbolIcon ArrowExportLtr24}"
+                                      Command="{Binding ExportJsonCommand}" />
+                            <MenuItem Header="Export as CSV…" Icon="{ui:SymbolIcon ArrowExportLtr24}"
+                                      Command="{Binding ExportCsvCommand}" />
+                        </ContextMenu>
+                    </ui:Button.ContextMenu>
+                </ui:Button>
+            </controls:SettingRow>
+            <controls:SettingSwitch Symbol="Delete20" Title="Delete my data when uninstalling"
+                                    Description="Connections, settings and logs. Passwords stay in Windows Credential Manager either way."
+                                    IsOn="{Binding CleanUpOnUninstall}" />
+
+            <TextBlock Text="{Binding VersionText}" Style="{StaticResource HintStyle}" Margin="2,24,0,0" />
+        </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

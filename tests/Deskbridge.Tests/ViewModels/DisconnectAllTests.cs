@@ -31,7 +31,7 @@ public sealed class DisconnectAllTests
         var store = Substitute.For<IConnectionStore>();
         var query = Substitute.For<IConnectionQuery>();
         var creds = Substitute.For<ICredentialService>();
-        var dialogs = Substitute.For<IContentDialogService>();
+        var dialogs = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
         var snackbar = Substitute.For<ISnackbarService>();
         var provider = Substitute.For<IServiceProvider>();
         var bus = Substitute.For<IEventBus>();
@@ -41,7 +41,7 @@ public sealed class DisconnectAllTests
 
         var sut = new ConnectionTreeViewModel(
             store, query, creds, dialogs, snackbar, provider, bus, tab,
-            new AirspaceSwapper(), new FakeDebouncer(), windowState);
+            new FakeDebouncer(), windowState);
 
         return (sut, bus, tab, store);
     }

@@ -26,11 +26,13 @@ namespace Deskbridge.Protocols.Rdp;
 /// <para><b>Security:</b> never log <see cref="ConnectionContext.ResolvedPassword"/>, never
 /// log <c>ex.Message</c> or <c>ex.ToString()</c> for COM exceptions — type + HResult only.</para>
 /// </summary>
-public sealed class RdpHostControl : IProtocolHost
+public sealed class RdpHostControl : IProtocolHost, ISessionView
 {
     private readonly ILogger<RdpHostControl> _logger;
     private WindowsFormsHost? _host;
     private AxMsRdpClient9NotSafeForScripting? _rdp;
+    /// <summary>The attempt that is signing in, until it has.</summary>
+    private ConnectionContext? _signingIn;
     private TaskCompletionSource<bool>? _loginTcs;
     private bool _disposed;
 
@@ -50,6 +52,9 @@ public sealed class RdpHostControl : IProtocolHost
     // support dynamic resolution (xrdp, RDP < 8.1). [CITED: 16-RESEARCH Pitfall 5]
     private bool _dynamicResizeFailed;
 
+    /// <summary>The connection asks for a size of its own, so the desktop does not follow the window.</summary>
+    private bool _hasChosenSize;
+
     // Phase 5 fire-and-forget close integration: set by DisconnectAsync before
     // _rdp.Disconnect(). Consumed by OnDisconnectedAfterConnectHandler to
     // suppress DisconnectedAfterConnect when the user initiated the close —
@@ -59,6 +64,12 @@ public sealed class RdpHostControl : IProtocolHost
     private bool _userInitiatedClose;
 
     public Guid ConnectionId { get; }
+
+    /// <inheritdoc />
+    public int LastExtendedDisconnectReason { get; private set; }
+
+    /// <inheritdoc />
+    public event EventHandler? ServerResponded;
 
     /// <summary>
     /// True iff the underlying ActiveX control reports a non-zero Connected state.
@@ -158,6 +169,11 @@ public sealed class RdpHostControl : IProtocolHost
         _rdp.OnLoginComplete += OnLoginComplete;
         _rdp.OnDisconnected += OnDisconnectedDuringConnect;
         _rdp.OnLogonError += OnLogonError;
+        // [CITED: RDP-ACTIVEX-PITFALLS §7] OnConnected fires once the server has answered, before
+        // anybody has signed in; the certificate warning comes even earlier. Both mean the rest of
+        // the wait is up to the person, not the network.
+        _rdp.OnConnected += OnServerResponded;
+        _rdp.OnAuthenticationWarningDisplayed += OnServerResponded;
 
         // Phase 16 (STAB-03): inject viewport pixel dimensions into the context so
         // RdpConnectionConfigurator can set DesktopWidth/Height to match the viewport
@@ -170,6 +186,7 @@ public sealed class RdpHostControl : IProtocolHost
             context.Properties["DpiPercent"] = _dpiPercent;
         }
 
+        _hasChosenSize = context.Connection.DisplaySettings is { Width: > 0, Height: > 0 };
         RdpConnectionConfigurator.Apply(_rdp, context);
 
         _logger.LogInformation(
@@ -211,6 +228,13 @@ public sealed class RdpHostControl : IProtocolHost
                 context.ResolvedPassword = null;
             }
         }
+
+        if (context.PasswordToRemember is not null && !StopWindowsFromAsking())
+        {
+            // Then the password that works may not be the one to remember.
+            context.PasswordToRemember = null;
+        }
+        _signingIn = context;
 
         _logger.LogInformation(
             "Connecting to {Hostname}:{Port} as {Username}",
@@ -298,6 +322,10 @@ public sealed class RdpHostControl : IProtocolHost
         if (_disposed) return;
         _disposed = true;
 
+        // A connect that is still waiting can never finish now; without this its pipeline would
+        // stay in memory for the rest of the run.
+        _loginTcs?.TrySetCanceled();
+
         // Only assert STA if we have resources to clean up — idempotent dispose must not throw.
         if (_rdp is null && _host is null) return;
 
@@ -360,6 +388,8 @@ public sealed class RdpHostControl : IProtocolHost
                 _rdp.OnDisconnected -= OnDisconnectedDuringConnect;
                 _rdp.OnDisconnected -= OnDisconnectedAfterConnectHandler;
                 _rdp.OnLogonError -= OnLogonError;
+                _rdp.OnConnected -= OnServerResponded;
+                _rdp.OnAuthenticationWarningDisplayed -= OnServerResponded;
             }
             catch (Exception ex)
             {
@@ -452,6 +482,7 @@ public sealed class RdpHostControl : IProtocolHost
         // Phase 16: gate dynamic resize calls — UpdateSessionDisplaySettings throws
         // E_FAIL before the session is fully established. [CITED: 16-RESEARCH Pitfall 4]
         _loginComplete = true;
+        _signingIn = null;
 
         // Swap OnDisconnected from "during connect" (fails _loginTcs) to "after connect"
         // (raises DisconnectedAfterConnect for Plan 04-03 reconnect coordinator).
@@ -467,18 +498,23 @@ public sealed class RdpHostControl : IProtocolHost
     {
         // [CITED: audit C6] Close the UpdateResolution gate — no session, no dynamic resize.
         _loginComplete = false;
-        var extended = 0;
+        if (_userInitiatedClose)
+        {
+            // The tab was closed while it was still connecting: cancelled, not failed.
+            _loginTcs?.TrySetCanceled();
+            return;
+        }
+        var extended = ReadExtendedDisconnectReason();
         Func<uint, uint, string>? describe = null;
         if (_rdp is not null)
         {
-            try { extended = (int)_rdp.ExtendedDisconnectReason; } catch { }
             try { describe = _rdp.GetErrorDescription; } catch { }
         }
         var human = DisconnectReasonClassifier.Describe(e.discReason, extended, describe);
         _logger.LogWarning(
             "Connect failed during handshake: discReason={DiscReason} extended={Extended} reason={Reason}",
             e.discReason, extended, human);
-        _loginTcs?.TrySetException(new RdpConnectFailedException(e.discReason, human));
+        _loginTcs?.TrySetException(new RdpConnectFailedException(e.discReason, human, extended));
     }
 
     private void OnDisconnectedAfterConnectHandler(object? sender, IMsTscAxEvents_OnDisconnectedEvent e)
@@ -493,13 +529,51 @@ public sealed class RdpHostControl : IProtocolHost
         // drops, server reboots, session timeouts, and auth failures still
         // propagate normally.
         if (_userInitiatedClose) return;
+        LastExtendedDisconnectReason = ReadExtendedDisconnectReason();
         DisconnectedAfterConnect?.Invoke(this, e.discReason);
     }
+
+    /// <summary>
+    /// Why the server ended the session (RDP-ACTIVEX-PITFALLS §7), or 0 when the control cannot
+    /// say. Only meaningful inside an OnDisconnected handler.
+    /// </summary>
+    private int ReadExtendedDisconnectReason()
+    {
+        if (_rdp is null) return 0;
+        try { return (int)_rdp.ExtendedDisconnectReason; }
+        catch (Exception ex) when (ex is COMException or AxHost.InvalidActiveXStateException) { return 0; }
+    }
+
+    private void OnServerResponded(object? sender, EventArgs e) => ServerResponded?.Invoke(this, EventArgs.Empty);
 
     private void OnLogonError(object? sender, IMsTscAxEvents_OnLogonErrorEvent e)
     {
         ErrorOccurred?.Invoke(this, $"LogonError: {e.lError}");
         _logger.LogWarning("OnLogonError: lError={LError}", e.lError);
+
+        // The server's own sign-in screen goes on asking, and what is typed there never gets here.
+        if (_signingIn is { } context && DisconnectReasonClassifier.IsLoginRefused(e.lError)) context.PasswordToRemember = null;
+    }
+
+    /// <summary>
+    /// Makes a refused password end the attempt. Otherwise Windows shows a password box of its own,
+    /// and the session starts with a password nobody can read back.
+    /// </summary>
+    private bool StopWindowsFromAsking()
+    {
+        try
+        {
+            if (_rdp!.GetOcx() is not IMsRdpClientNonScriptable5 control) return false;
+            control.AllowPromptingForCredentials = false;
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException)
+        {
+            _logger.LogWarning(
+                "Could not switch off Windows' own password prompt: {ExceptionType} HResult={HResult:X8}",
+                ex.GetType().Name, ex.HResult);
+            return false;
+        }
     }
 
     // --- Phase 16: viewport dimension injection + dynamic resize -------------
@@ -527,7 +601,7 @@ public sealed class RdpHostControl : IProtocolHost
     /// </summary>
     public void UpdateResolution(int pixelWidth, int pixelHeight, double dpiPercent)
     {
-        if (_disposed || _rdp is null || !_loginComplete || _dynamicResizeFailed) return;
+        if (_disposed || _rdp is null || !_loginComplete || _dynamicResizeFailed || _hasChosenSize) return;
 
         pixelWidth = ViewportMeasurement.ClampDesktopDimension(pixelWidth);
         pixelHeight = ViewportMeasurement.ClampDesktopDimension(pixelHeight);

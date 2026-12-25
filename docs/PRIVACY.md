@@ -12,7 +12,7 @@ All data is stored in `%AppData%\Deskbridge` on your Windows machine. Nothing le
 | Application settings | `settings.json` | Window position, auto-lock timeout, preferences |
 | Master password hash | `auth.json` | PBKDF2 hash of your master password or PIN (not the password itself) |
 | RDP credentials | Windows Credential Manager | Stored by Windows, protected by your Windows login |
-| Audit log | `audit-YYYY-MM.jsonl` | Lock/unlock events, connection activity, imports (local only) |
+| Audit log | `audit-YYYY-MM.jsonl` | Connections opened, changed and closed, login changes, imports, exports, locks and updates (local only) |
 | Application logs | `logs/deskbridge-YYYYMMDD.log` | Diagnostic logs with sensitive property values redacted |
 
 ## Network activity
@@ -20,7 +20,7 @@ All data is stored in `%AppData%\Deskbridge` on your Windows machine. Nothing le
 Deskbridge makes exactly two types of network calls:
 
 1. **RDP connections** — initiated by you to hosts you configure. Deskbridge does not choose or modify the destination.
-2. **Update checks** — on startup, Deskbridge checks GitHub Releases (`api.github.com`) for new versions. No identifying information is sent. This can be observed in the audit log.
+2. **Update checks** — on startup, Deskbridge checks GitHub Releases (`api.github.com`) for new versions. No identifying information is sent.
 
 ## What Deskbridge does NOT do
 
@@ -40,7 +40,7 @@ Deskbridge makes exactly two types of network calls:
 
 ## Data deletion
 
-Uninstalling Deskbridge removes the application files. To remove all user data, delete `%AppData%\Deskbridge`. RDP credentials in Windows Credential Manager can be removed via Windows Settings > Credential Manager or by deleting entries prefixed with `DESKBRIDGE/`.
+Uninstalling Deskbridge removes the application files and keeps your data. To have it deleted too, turn on *Delete my data when uninstalling* in Settings before you uninstall, or delete `%AppData%\Deskbridge` yourself. RDP credentials in Windows Credential Manager can be removed via Windows Settings > Credential Manager or by deleting entries prefixed with `DESKBRIDGE/`.
 
 ## Contact
 
@@ -48,4 +48,4 @@ For privacy questions, open an issue at [github.com/cyclopsgd/Deskbridge](https:
 
 ---
 
-*Last updated: 2026-04-17*
+*Last updated: 2026-12-24*

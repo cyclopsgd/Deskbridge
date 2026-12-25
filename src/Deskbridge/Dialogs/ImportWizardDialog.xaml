@@ -5,10 +5,13 @@
     xmlns:local="clr-namespace:Deskbridge.Dialogs"
     xmlns:vm="clr-namespace:Deskbridge.ViewModels"
     xmlns:models="clr-namespace:Deskbridge.Core.Models;assembly=Deskbridge.Core"
-    Title="Import Connections"
+    Title="Import connections"
     DialogMaxWidth="560"
     PrimaryButtonText="{Binding PrimaryButtonText}"
-    CloseButtonText="Cancel"
+    SecondaryButtonText="Back"
+    IsSecondaryButtonEnabled="{Binding CanGoBack}"
+    CloseButtonText="{Binding CloseButtonText}"
+    IsPrimaryButtonEnabled="{Binding IsPrimaryButtonVisible}"
     DefaultButton="Primary">
 
     <!-- BasedOn style for WPF-UI theming (Pitfall 1) -->
@@ -17,7 +20,19 @@
                TargetType="{x:Type local:ImportWizardDialog}" />
     </ui:ContentDialog.Resources>
 
-    <Grid Margin="{StaticResource DialogContentMargin}" MinWidth="440" MinHeight="200">
+    <Grid Margin="{StaticResource DialogContentMargin}" Width="480" MinHeight="200">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- What went wrong, on whichever step it happened -->
+        <ui:InfoBar Grid.Row="1"
+                    IsOpen="{Binding ErrorMessage, Converter={StaticResource NullToBool}}"
+                    Severity="Error" Title="{Binding ErrorMessage}"
+                    Margin="0,12,0,0"
+                    IsClosable="False" />
+
         <!-- Step 1: Source Selection -->
         <StackPanel Visibility="{Binding IsStep1, Converter={StaticResource BoolToVisibility}}">
             <TextBlock Text="Import from" Style="{StaticResource CardTitleStyle}" Margin="0,0,0,8" />
@@ -42,11 +57,10 @@
                 <ui:Button Grid.Column="1" Content="Browse…"
                            Command="{Binding BrowseFileCommand}" Margin="8,0,0,0" />
             </Grid>
-            <!-- Error display for invalid/encrypted files -->
-            <ui:InfoBar IsOpen="{Binding ErrorMessage, Converter={StaticResource NullToBool}}"
-                        Severity="Error" Title="Import Error"
-                        Message="{Binding ErrorMessage}" Margin="0,8,0,0"
-                        IsClosable="False" />
+            <TextBlock Text="mRemoteNG keeps its connections in confCons.xml, in %AppData%\mRemoteNG. Passwords are not imported: Deskbridge asks for them when you connect."
+                       Style="{StaticResource CaptionStyle}"
+                       TextWrapping="Wrap"
+                       Margin="0,8,0,0" />
         </StackPanel>
 
         <!-- Step 3: Tree Preview with Checkboxes -->
@@ -54,23 +68,59 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <TextBlock Grid.Row="0" Text="Select connections to import"
                        Style="{StaticResource CardTitleStyle}" Margin="0,0,0,8" />
-            <TreeView Grid.Row="1" ItemsSource="{Binding PreviewItems}"
-                      MaxHeight="300" MinHeight="200">
-                <TreeView.ItemTemplate>
-                    <HierarchicalDataTemplate ItemsSource="{Binding Children}">
-                        <StackPanel Orientation="Horizontal">
-                            <CheckBox IsChecked="{Binding IsChecked}" Margin="0,0,4,0" />
-                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
-                            <TextBlock Text="{Binding Protocol}" Margin="8,0,0,0"
-                                       Style="{StaticResource SectionLabelStyle}"
-                                       VerticalAlignment="Center" />
-                        </StackPanel>
-                    </HierarchicalDataTemplate>
-                </TreeView.ItemTemplate>
-            </TreeView>
+            <Border Grid.Row="1" Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    CornerRadius="{DynamicResource ControlCornerRadius}" Padding="4">
+                <TreeView ItemsSource="{Binding PreviewItems}"
+                          MaxHeight="280" MinHeight="160"
+                          BorderThickness="0" Background="Transparent"
+                          VirtualizingPanel.IsVirtualizing="True"
+                          VirtualizingPanel.VirtualizationMode="Recycling">
+                    <TreeView.ItemContainerStyle>
+                        <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
+                            <Setter Property="IsExpanded" Value="True" />
+                        </Style>
+                    </TreeView.ItemContainerStyle>
+                    <TreeView.ItemTemplate>
+                        <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                            <StackPanel Orientation="Horizontal">
+                                <CheckBox IsChecked="{Binding IsChecked}" IsEnabled="{Binding IsSupported}"
+                                          VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding Name}" VerticalAlignment="Center"
+                                           Style="{StaticResource BodyStyle}" />
+                                <TextBlock Text="{Binding Detail}" Margin="8,0,0,0"
+                                           Style="{StaticResource CaptionStyle}"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </HierarchicalDataTemplate>
+                    </TreeView.ItemTemplate>
+                </TreeView>
+            </Border>
+            <TextBlock Grid.Row="2" Text="{Binding UnsupportedText}"
+                       Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" Margin="0,8,0,0"
+                       Visibility="{Binding HasUnsupported, Converter={StaticResource BoolToVisibility}}" />
+            <Grid Grid.Row="3" Margin="0,12,0,0"
+                  Visibility="{Binding HasDuplicates, Converter={StaticResource BoolToVisibility}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="230" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding DuplicateText}" Style="{StaticResource BodyStyle}"
+                           TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
+                <ComboBox Grid.Column="1" ItemsSource="{Binding DuplicateChoices}"
+                          SelectedValue="{Binding Duplicates}" SelectedValuePath="Action"
+                          VerticalAlignment="Center">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding DisplayName}" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+            </Grid>
         </Grid>
 
         <!-- Step 4: Confirmation/Summary
@@ -86,7 +136,7 @@
                         Message="{Binding ImportSummary}" />
 
             <!-- Failure-list section heading — visible iff FailedCount > 0 -->
-            <TextBlock Text="Failed Connections"
+            <TextBlock Text="Failed connections"
                        Style="{StaticResource CardTitleStyle}"
                        Margin="0,16,0,8"
                        Visibility="{Binding FailedCount, Converter={StaticResource IntToVisibility}}" />
@@ -133,9 +183,9 @@
              forked branches by IsImportWriteInProgress.
               - Parse phase (existing): indeterminate ProgressRing + "Processing…"
               - Write phase (Phase 22 new): determinate ProgressBar + "{N} of {Total}" caption -->
-        <!-- Negative margin cancels the root Grid's DialogContentMargin (16,12) so the
+        <!-- Negative margin cancels the root Grid's DialogContentMargin so the
              dim scrim reaches the dialog edges instead of leaving an undimmed ring. -->
-        <Grid Margin="-16,-12" Visibility="{Binding IsProcessing, Converter={StaticResource BoolToVisibility}}">
+        <Grid Grid.RowSpan="2" Margin="0,-4,0,-8" Visibility="{Binding IsProcessing, Converter={StaticResource BoolToVisibility}}">
             <Border Background="{DynamicResource ApplicationBackgroundBrush}" Opacity="0.7" />
 
             <!-- Parse-phase indicator (preserved verbatim per UI-SPEC §"Parse-phase indicator").

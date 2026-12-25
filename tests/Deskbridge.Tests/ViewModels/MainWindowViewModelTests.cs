@@ -2,6 +2,7 @@ using Deskbridge.Core.Events;
 using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Models;
 using Deskbridge.Core.Services;
+using Deskbridge.Core.Settings;
 using Deskbridge.Models;
 using Deskbridge.Protocols.Rdp;
 using Deskbridge.Tests.Fakes;
@@ -23,7 +24,7 @@ public class MainWindowViewModelTests
         _connectionStore = Substitute.For<IConnectionStore>();
         var connectionQuery = Substitute.For<IConnectionQuery>();
         var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<IContentDialogService>();
+        var contentDialogService = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
         var snackbarService = Substitute.For<ISnackbarService>();
         var serviceProvider = Substitute.For<IServiceProvider>();
         _bus = new EventBus();   // real bus so Publish/Subscribe deliver end-to-end
@@ -32,110 +33,182 @@ public class MainWindowViewModelTests
         var treeVm = new ConnectionTreeViewModel(
             _connectionStore, connectionQuery, credentialService,
             contentDialogService, snackbarService, serviceProvider, _bus, _tabHostManager,
-            new AirspaceSwapper(), new FakeDebouncer(),
+            new FakeDebouncer(),
             Substitute.For<IWindowStateService>());
 
         _sut = new MainWindowViewModel(treeVm, _tabHostManager, _bus, _connectionStore, new ToastStackViewModel());
     }
 
-    // --- Panel toggle state machine (D-04) ---
+    private Guid OpenTab(string name = "S")
+    {
+        var model = new ConnectionModel { Name = name, Hostname = name + ".example" };
+        _connectionStore.GetById(model.Id).Returns(model);
+        _bus.Publish(new TabOpenedEvent(model.Id, model));
+        _bus.Publish(new TabSwitchedEvent(null, model.Id));
+        return model.Id;
+    }
+
+    /// <summary>The real one tells everybody when no session is on screen any more.</summary>
+    private void ShowNoneSwitchesAway() => _tabHostManager.When(t => t.ShowNone()).Do(_ =>
+    {
+        if (_sut.ActiveTab is { } active) _bus.Publish(new TabSwitchedEvent(active.ConnectionId, Guid.Empty));
+    });
+
+    // --- Side panel ---
 
     [Fact]
-    public void ActivePanelMode_DefaultsToConnections()
+    public void TheList_IsOpenAtFirst_AndTheButtonHidesAndShowsIt()
     {
-        _sut.ActivePanelMode.Should().Be(PanelMode.Connections);
+        _sut.IsPanelShown.Should().BeTrue();
+        var changed = new List<string?>();
+        _sut.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        _sut.TogglePanelCommand.Execute(null);
+        _sut.IsPanelShown.Should().BeFalse();
+        changed.Should().Contain(nameof(MainWindowViewModel.IsPanelShown));
+
+        _sut.TogglePanelCommand.Execute(null);
+        _sut.IsPanelShown.Should().BeTrue();
     }
 
     [Fact]
-    public void IsPanelVisible_DefaultsToTrue()
+    public void TheList_IsHiddenInFullScreen_AndComesBackAsItWas()
     {
-        _sut.IsPanelVisible.Should().BeTrue();
+        _sut.IsFullscreen = true;
+        (_sut.IsPanelShown, _sut.IsPanelVisible).Should().Be((false, true));
+
+        _sut.IsFullscreen = false;
+        _sut.IsPanelShown.Should().BeTrue();
+    }
+
+    // --- Pages ---
+
+    [Fact]
+    public void Home_IsTheFirstPage()
+    {
+        (_sut.Page, _sut.IsHomeShown, _sut.IsSettingsOpen).Should().Be((AppPage.Home, true, false));
     }
 
     [Fact]
-    public void TogglePanel_FromNone_OpensPanelWithThatMode()
+    public void OpeningASession_LeavesThePage()
     {
-        _sut.TogglePanelCommand.Execute(PanelMode.Connections);
-        _sut.ActivePanelMode.Should().Be(PanelMode.None);
+        _sut.Home.Text = "dc";
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Connections);
+        OpenTab();
 
-        _sut.ActivePanelMode.Should().Be(PanelMode.Connections);
-        _sut.IsPanelVisible.Should().BeTrue();
+        (_sut.Page, _sut.IsSessionShown, _sut.IsHomeShown).Should().Be((AppPage.Session, true, false));
+        _sut.Home.Text.Should().BeEmpty("the box is for the next computer");
     }
 
     [Fact]
-    public void TogglePanel_SameMode_ClosesPanel()
+    public void TheHomePage_TakesTheSessionOffTheScreen_ButKeepsItsTab()
     {
-        _sut.TogglePanelCommand.Execute(PanelMode.Connections);
+        ShowNoneSwitchesAway();
+        OpenTab();
 
-        _sut.ActivePanelMode.Should().Be(PanelMode.None);
-        _sut.IsPanelVisible.Should().BeFalse();
+        _sut.ShowHomeCommand.Execute(null);
+
+        _tabHostManager.Received(1).ShowNone();
+        (_sut.Page, _sut.ActiveTab, _sut.Tabs.Count).Should().Be((AppPage.Home, null, 1));
     }
 
     [Fact]
-    public void TogglePanel_DifferentMode_SwitchesPanel()
+    public void ClosingTheLastSession_GoesHome()
     {
-        _sut.TogglePanelCommand.Execute(PanelMode.Connections);
-        _sut.TogglePanelCommand.Execute(PanelMode.Search);
+        var id = OpenTab();
 
-        _sut.ActivePanelMode.Should().Be(PanelMode.Search);
-        _sut.IsPanelVisible.Should().BeTrue();
+        _bus.Publish(new TabClosedEvent(id));
+        _bus.Publish(new TabSwitchedEvent(id, Guid.Empty));
+
+        _sut.Page.Should().Be(AppPage.Home);
     }
 
     [Fact]
-    public void IsConnectionsActive_TrueOnlyWhenModeIsConnections()
+    public void ASessionThatEndsInTheBackground_LeavesSettingsOnTheScreen()
     {
-        _sut.IsConnectionsActive.Should().BeTrue();
+        ShowNoneSwitchesAway();
+        var id = OpenTab();
+        _sut.ShowSettingsCommand.Execute(null);
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Search);
-        _sut.IsConnectionsActive.Should().BeFalse();
+        _bus.Publish(new TabClosedEvent(id));
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Connections);
-        _sut.IsConnectionsActive.Should().BeTrue();
+        _sut.Page.Should().Be(AppPage.Settings);
     }
 
     [Fact]
-    public void IsSearchActive_TrueOnlyWhenModeIsSearch()
+    public void Settings_KeepTheirTab_WhileSomethingElseIsOnTheScreen()
     {
-        _sut.IsSearchActive.Should().BeFalse();
+        _sut.ShowSettingsCommand.Execute(null);
+        (_sut.Page, _sut.IsSettingsOpen, _sut.IsSettingsShown).Should().Be((AppPage.Settings, true, true));
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Search);
-        _sut.IsSearchActive.Should().BeTrue();
+        OpenTab();
+        (_sut.Page, _sut.IsSettingsOpen, _sut.IsSettingsShown).Should().Be((AppPage.Session, true, false));
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Settings);
-        _sut.IsSearchActive.Should().BeFalse();
+        _sut.CloseSettingsCommand.Execute(null);
+        (_sut.Page, _sut.IsSettingsOpen).Should().Be((AppPage.Session, false));
+        _tabHostManager.DidNotReceive().SwitchTo(Arg.Any<Guid>());
     }
 
     [Fact]
-    public void IsSettingsActive_TrueOnlyWhenModeIsSettings()
+    public void ClosingSettings_GoesBackToTheSessionTheyWereOpenedFrom()
     {
-        _sut.IsSettingsActive.Should().BeFalse();
+        ShowNoneSwitchesAway();
+        OpenTab("other");
+        var id = OpenTab();
+        _sut.ShowSettingsCommand.Execute(null);
+        _sut.ShowSettingsCommand.Execute(null);
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Settings);
-        _sut.IsSettingsActive.Should().BeTrue();
+        _sut.CloseSettingsCommand.Execute(null);
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Connections);
-        _sut.IsSettingsActive.Should().BeFalse();
+        _tabHostManager.Received(1).SwitchTo(id);
     }
 
     [Fact]
-    public void TogglePanel_RaisesPropertyChangedForComputedProperties()
+    public void ClosingSettings_GoesHome_WhenThatSessionIsGone()
     {
-        var changedProperties = new List<string>();
-        _sut.PropertyChanged += (_, args) =>
-        {
-            if (args.PropertyName is not null)
-                changedProperties.Add(args.PropertyName);
-        };
+        ShowNoneSwitchesAway();
+        var id = OpenTab();
+        _sut.ShowSettingsCommand.Execute(null);
+        _bus.Publish(new TabClosedEvent(id));
 
-        _sut.TogglePanelCommand.Execute(PanelMode.Connections);
+        _sut.CloseSettingsCommand.Execute(null);
 
-        changedProperties.Should().Contain(nameof(MainWindowViewModel.ActivePanelMode));
-        changedProperties.Should().Contain(nameof(MainWindowViewModel.IsPanelVisible));
-        changedProperties.Should().Contain(nameof(MainWindowViewModel.IsConnectionsActive));
-        changedProperties.Should().Contain(nameof(MainWindowViewModel.IsSearchActive));
-        changedProperties.Should().Contain(nameof(MainWindowViewModel.IsSettingsActive));
+        _tabHostManager.DidNotReceive().SwitchTo(Arg.Any<Guid>());
+        _sut.Page.Should().Be(AppPage.Home);
+    }
+
+    [Fact]
+    public void QuickConnect_ShowsTheHomePage_AndAsksForTheKeyboard()
+    {
+        var asked = 0;
+        _sut.HomeBoxRequested += (_, _) => asked++;
+        OpenTab();
+
+        _sut.QuickConnectCommand.Execute(null);
+
+        (_sut.Page, asked).Should().Be((AppPage.Home, 1));
+    }
+
+    // --- Settings that offer a list of choices ---
+
+    [Fact]
+    public void AnIdleTimeThatIsNotAUsualOne_IsOfferedAsWell()
+    {
+        _sut.ApplySecuritySettings(new SecuritySettingsRecord(AutoLockTimeoutMinutes: 90, LockOnMinimise: false));
+
+        _sut.AutoLockTimeoutMinutes.Should().Be(90);
+        _sut.IdleTimeOptions.Select(o => o.DisplayName).Should().Equal(
+            "1 minute", "5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "90 minutes", "2 hours", "4 hours");
+    }
+
+    [Fact]
+    public void ASessionLimitThatIsNotAUsualOne_IsOfferedAsWell()
+    {
+        _sut.ApplyBulkOperationsSettings(new BulkOperationsRecord(GdiWarningThreshold: 12));
+
+        _sut.GdiWarningThreshold.Should().Be(12);
+        _sut.SessionLimitOptions.Select(o => o.DisplayName).Should().Equal(
+            "Off", "12 sessions", "15 sessions", "20 sessions", "25 sessions", "30 sessions");
     }
 
     // --- Tab management (Phase 5 delegations) ---
@@ -280,10 +353,10 @@ public class MainWindowViewModelTests
         _sut.Tabs.Should().BeEmpty();
     }
 
-    // --- TabSwitchedEvent / status bar ---
+    // --- The active tab ---
 
     [Fact]
-    public void OnTabSwitched_UpdatesStatusText_WithHostnameAndConnectedState()
+    public void OnTabSwitched_TheTabKnowsItsResolution()
     {
         var id = Guid.NewGuid();
         var model = new ConnectionModel
@@ -296,48 +369,21 @@ public class MainWindowViewModelTests
         _connectionStore.GetById(id).Returns(model);
         _bus.Publish(new TabOpenedEvent(id, model));
 
-        // Tab is created with State=Connecting; explicitly flip to Connected first.
         _bus.Publish(new TabStateChangedEvent(id, TabState.Connected));
         _bus.Publish(new TabSwitchedEvent(null, id));
 
-        _sut.StatusText.Should().Be("myserver \u00B7 Connected");
-        _sut.StatusSecondary.Should().Be("1920 \u00D7 1080");
+        (_sut.ActiveTab!.IsActive, _sut.ActiveTab.State, _sut.ActiveTab.Resolution).Should().Be((true, TabState.Connected, (1920, 1080)));
+        _sut.ActiveTab.TooltipText.Should().Contain("myserver").And.Contain("1920").And.Contain("1080");
     }
 
     [Fact]
-    public void OnTabSwitched_ActiveIdEmpty_ResetsStatusToReady()
+    public void OnTabSwitched_ActiveIdEmpty_LeavesNoTabActive()
     {
-        _bus.Publish(new TabSwitchedEvent(null, Guid.Empty));
+        OpenTab();
+        var tab = _sut.ActiveTab!;
 
-        _sut.StatusText.Should().Be("Ready");
-        _sut.StatusSecondary.Should().Be(string.Empty);
-    }
+        _bus.Publish(new TabSwitchedEvent(tab.ConnectionId, Guid.Empty));
 
-    [Fact]
-    public void OnTabSwitched_Connecting_RendersEllipsisAndEmDash()
-    {
-        var id = Guid.NewGuid();
-        var model = new ConnectionModel { Id = id, Name = "X", Hostname = "h" };
-        _connectionStore.GetById(id).Returns(model);
-        _bus.Publish(new TabOpenedEvent(id, model));
-
-        _bus.Publish(new TabSwitchedEvent(null, id));
-
-        _sut.StatusText.Should().Be("h \u00B7 Connecting\u2026");    // U+2026 ellipsis
-        _sut.StatusSecondary.Should().Be("\u2014");                    // U+2014 em-dash
-    }
-
-    // --- Status bar defaults ---
-
-    [Fact]
-    public void StatusText_DefaultsToReady()
-    {
-        _sut.StatusText.Should().Be("Ready");
-    }
-
-    [Fact]
-    public void StatusSecondary_DefaultsToEmpty()
-    {
-        _sut.StatusSecondary.Should().BeEmpty();
+        (_sut.ActiveTab, tab.IsActive).Should().Be((null, false));
     }
 }

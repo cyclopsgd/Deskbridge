@@ -1,6 +1,6 @@
 # Phase 5 UAT — TabState Mutual Exclusion + Background Reconnect UX (D-12, D-14)
 
-**Objective:** Confirm exactly one of `ProgressRing` / amber dot / red dot is
+**Objective:** Confirm exactly one of `ProgressRing` / green dot / amber dot / red dot is
 visible per tab at any given moment (D-12 mutual exclusion). Indicator must
 surface on **background tabs** too — that's the entire point of D-12 so users
 can see a dropped session without switching to it. D-14 specifies **no
@@ -21,7 +21,7 @@ channel in Phase 5.
 ## Connecting — ProgressRing indicator
 
 - [ ] Open a new connection. **Expect in the tab label:** a 12px WPF-UI
-  ProgressRing spinning next to the title. No amber dot. No red dot.
+  ProgressRing spinning next to the title, and no dot.
 - [ ] ProgressRing is left of the title by 8px (UI-SPEC §Spacing Scale).
 - [ ] Tab tooltip (hover over the tab, wait ~400ms):
   `{Hostname} · Connecting…`
@@ -30,18 +30,15 @@ channel in Phase 5.
 
 ---
 
-## Connected — no indicator (neutral)
+## Connected — green dot
 
 - [ ] Wait for connection to complete (typically ≤5s). **Expect:**
-  - ProgressRing disappears.
-  - No dot appears.
-  - Title becomes **SemiBold** (FontWeight=SemiBold) — that's the active-tab
-    indicator.
-  - Top 2px accent border appears on the tab.
+  - ProgressRing disappears, and a green dot takes its place.
+  - The same green dot is at the end of the connection's row in the list.
+- [ ] The active tab has the colour of the page below it. The others show the
+  title bar behind them.
 - [ ] Tooltip: `{Hostname} · {Width}×{Height}` (e.g. `myserver · 1920×1080`
   with U+00D7 multiplication sign).
-- [ ] Status bar shows `{Hostname} · Connected` on the left and `{W} × {H}` on
-  the right.
 
 ---
 
@@ -74,7 +71,7 @@ channel in Phase 5.
   drop, Collapsed while the tab was inactive, now Visible on switch).
 - [ ] Restore connection B's network. **Expect:** the backoff loop succeeds,
   amber dot disappears, overlay auto-closes, session is live, tab title goes
-  back to no-indicator + SemiBold (Connected).
+  back to the green dot (Connected).
 
 ---
 
@@ -100,14 +97,8 @@ channel in Phase 5.
 
 Visually inspect **each tab during every transition above**:
 
-- [ ] At NO point does a tab show both amber AND red.
-- [ ] At NO point does a tab show ProgressRing AND amber.
-- [ ] At NO point does a tab show ProgressRing AND red.
-- [ ] At NO point does a tab show a ProgressRing + dot + title all at once
-  (only 0 or 1 indicator is visible at any moment).
-- [ ] When a tab is in `Connected` state, no dot of any kind is visible —
-  the SemiBold title + accent border communicate activity + selection
-  orthogonally.
+- [ ] At NO point does a tab show two dots.
+- [ ] At NO point does a tab show ProgressRing AND a dot.
 
 ---
 
@@ -117,20 +108,6 @@ Visually inspect **each tab during every transition above**:
 - [ ] Open a fresh connection to B (fix the network first). **Expect:** the
   new tab starts in `Connecting` (ProgressRing) and progresses normally — the
   Error state does not leak across tab instances.
-
----
-
-## Status bar mirror
-
-Throughout the transitions:
-
-- [ ] The status bar string (bottom of window) matches the **active tab's**
-  state per UI-SPEC §Status Bar Binding Contract:
-  - `Ready` when no tab is active
-  - `{Hostname} · Connecting…` + `—` on the right
-  - `{Hostname} · Connected` + `{W} × {H}` on the right
-  - `{Hostname} · Reconnecting attempt {N}/20` + `{W} × {H}` on the right
-  - `{Hostname} · Disconnected` + `—` on the right
 
 ---
 

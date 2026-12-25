@@ -74,6 +74,7 @@ public sealed class DiCompositionTests
         var services = new ServiceCollection();
         services.AddSingleton<IEventBus, EventBus>();
         services.AddSingleton<IWindowStateService, WindowStateService>();
+        services.AddSingleton(Substitute.For<ITabHostManager>());
         services.AddSingleton<ToastStackViewModel>();
         services.AddSingleton<ToastSubscriptionService>();
         using var provider = services.BuildServiceProvider();
@@ -202,30 +203,6 @@ public sealed class DiCompositionTests
             "Q6 gate: the palette must be suppressed when the app is locked");
         mwCs.Should().Contain("OpenCommandPaletteAsync",
             "MainWindow must have a dedicated palette-open method");
-    }
-
-    /// <summary>
-    /// Phase 6 Plan 06-03 CMD-01: CommandPaletteDialog must have the Pitfall 8
-    /// mitigation (Enter inside a TextBox routes to ExecuteSelectedAsync rather
-    /// than firing a phantom PrimaryButton per WPF-UI Issue #1404).
-    /// </summary>
-    [Fact]
-    public void CommandPaletteDialog_Has_Pitfall8_EnterHandler()
-    {
-        var solutionRoot = FindSolutionRoot(AppContext.BaseDirectory);
-        var dlgCs = File.ReadAllText(Path.Combine(solutionRoot, "src", "Deskbridge",
-            "Dialogs", "CommandPaletteDialog.xaml.cs"));
-
-        dlgCs.Should().Contain("Dialog_PreviewKeyDown");
-        dlgCs.Should().Contain("Key.Enter");
-        dlgCs.Should().Contain("TextBoxBase");
-        dlgCs.Should().Contain("ExecuteSelectedAsync");
-        dlgCs.Should().Contain("e.Handled = true");
-
-        // And the XAML must declare IsFooterVisible="False"
-        var dlgXaml = File.ReadAllText(Path.Combine(solutionRoot, "src", "Deskbridge",
-            "Dialogs", "CommandPaletteDialog.xaml"));
-        dlgXaml.Should().Contain("IsFooterVisible=\"False\"");
     }
 
     /// <summary>

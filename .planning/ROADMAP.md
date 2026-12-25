@@ -58,7 +58,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [ ] **Phase 21: Performance Optimizations** - Smooth 500+ connection tree, debounced search, async JSON load, group connection counts
 - [x] **Phase 22: Large Import Handling** - Progress bar during import, stress test fixtures for 500+ and 1000+ connections
 - [x] **Phase 23: Bulk Operations UX** - Group connect all, group disconnect all, multi-select bulk edit dialog
-- [ ] **Phase 24: Uninstall Cleanup** - Fix unconditional data delete in Velopack hook, respect user preference from settings
+- [x] **Phase 24: Uninstall Cleanup** - Fix unconditional data delete in Velopack hook, respect user preference from settings (done with the December 2026 review fixes; still to be tried with a real uninstall)
 
 ## Phase Details
 

@@ -33,11 +33,11 @@ public class ConnectionModel
     public bool EnableCredSspSupport { get; set; } = true;
 
     /// <summary>
-    /// Server authentication level. 0 = no authentication required (accepts any cert -- default for
-    /// seamless connection experience); 1 = must authenticate; 2 = warn on auth failure. Default 0
-    /// to skip certificate prompts. Users can override per-connection if needed.
+    /// What to do when the server cannot prove who it is. 0 = connect without asking; 1 = do not
+    /// connect; 2 = ask. The default is to ask, because the password goes to whoever answers.
+    /// Connections saved by older versions keep the 0 they were saved with.
     /// </summary>
-    public uint AuthenticationLevel { get; set; } = 0;
+    public uint AuthenticationLevel { get; set; } = 2;
 
     /// <summary>
     /// Deep copy of this connection. Used by transactional bulk edit (audit W1): edits are applied

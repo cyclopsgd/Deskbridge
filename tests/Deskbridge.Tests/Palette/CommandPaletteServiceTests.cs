@@ -41,10 +41,10 @@ public sealed class CommandPaletteServiceTests
     }
 
     [Theory]
-    [InlineData("new-connection", "New Connection", "Ctrl+N", SymbolRegular.Add24)]
+    [InlineData("new-connection", "New connection", "Ctrl+N", SymbolRegular.Add24)]
     [InlineData("settings", "Settings", null, SymbolRegular.Settings24)]
-    [InlineData("disconnect-all", "Disconnect All", null, SymbolRegular.PlugDisconnected24)]
-    [InlineData("quick-connect", "Quick Connect", "Ctrl+T", SymbolRegular.PlugConnected24)]
+    [InlineData("disconnect-all", "Disconnect all", null, SymbolRegular.PlugDisconnected24)]
+    [InlineData("quick-connect", "Quick connect", "Ctrl+T", SymbolRegular.PlugConnected24)]
     public void Command_CopyMatchesUiSpec(string id, string expectedTitle, string? expectedShortcut, SymbolRegular expectedIcon)
     {
         var svc = CreateService();
@@ -85,13 +85,13 @@ public sealed class CommandPaletteServiceTests
     // Substring on Alias → 80 (parity with ConnectionQueryService Hostname=80 slot)
     [InlineData("create", "new-connection", 80)]
     [InlineData("preferences", "settings", 80)]
-    [InlineData("qc", "quick-connect", 100)]  // "qc" is substring of alias "qc" AND title "Quick Connect" has no "qc"; alias wins... but Title.Contains("qc") is false, alias IS "qc" → 80
+    [InlineData("qc", "quick-connect", 100)]  // "qc" is substring of alias "qc" AND title "Quick connect" has no "qc"; alias wins... but Title.Contains("qc") is false, alias IS "qc" → 80
     public void ScoreCommand_SubstringMatches(string query, string expectedId, int expectedScore)
     {
         var svc = CreateService();
         var cmd = svc.Commands.Single(c => c.Id == expectedId);
 
-        // For "qc" the alias is exactly "qc" and Title "Quick Connect" doesn't contain "qc",
+        // For "qc" the alias is exactly "qc" and Title "Quick connect" doesn't contain "qc",
         // so we expect 80. Inline-data above has a logical error — actual expectation 80.
         if (query == "qc")
         {
@@ -109,7 +109,7 @@ public sealed class CommandPaletteServiceTests
         var svc = CreateService();
         var cmd = svc.Commands.Single(c => c.Id == "quick-connect");
 
-        // "qk" is not a substring of any Title/Alias → subsequence on "Quick Connect" → 40
+        // "qk" is not a substring of any Title/Alias → subsequence on "Quick connect" → 40
         svc.ScoreCommand(cmd, "qk").Should().Be(40);
 
         // "sts" is not a substring anywhere but IS a subsequence of "Settings"

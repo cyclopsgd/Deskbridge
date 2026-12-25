@@ -31,6 +31,15 @@ public sealed class ReconnectOverlayHandle
     /// <summary>Set by MainWindow. Flips the overlay into "Connection lost / Reconnect / Close" mode.</summary>
     public Action? SwitchToManual { get; set; }
 
+    /// <summary>
+    /// Why the overlay is asking the person instead of retrying, in one sentence. Set by the
+    /// coordinator before <see cref="SwitchToManual"/>.
+    /// </summary>
+    public string? ManualReason { get; set; }
+
+    /// <summary>Set by MainWindow. Shows that an attempt the person asked for is running.</summary>
+    public Action? SwitchToConnecting { get; set; }
+
     /// <summary>Set by MainWindow. Removes the overlay from the visual tree and restores the WFH.</summary>
     public Action? Close { get; set; }
 

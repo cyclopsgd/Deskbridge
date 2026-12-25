@@ -28,9 +28,7 @@ public sealed class CredentialInheritanceTests
         var credService = Substitute.For<ICredentialService>();
         credService.GetForGroup(groupId).Returns(new NetworkCredential("admin", "pass123", "CORP"));
 
-        // Use the real WindowsCredentialService.ResolveInherited logic by testing through the interface
-        // We'll test the walk-up logic directly
-        var result = ResolveInheritedWalkUp(connection, store, credService);
+        var result = WindowsCredentialService.NearestGroupLogin(connection, store, credService.GetForGroup);
 
         result.Should().NotBeNull();
         result!.UserName.Should().Be("admin");
@@ -63,7 +61,7 @@ public sealed class CredentialInheritanceTests
         credService.GetForGroup(parentId).Returns((NetworkCredential?)null);
         credService.GetForGroup(grandparentId).Returns(new NetworkCredential("grandadmin", "gpass", "CORP"));
 
-        var result = ResolveInheritedWalkUp(connection, store, credService);
+        var result = WindowsCredentialService.NearestGroupLogin(connection, store, credService.GetForGroup);
 
         result.Should().NotBeNull();
         result!.UserName.Should().Be("grandadmin");
@@ -90,7 +88,7 @@ public sealed class CredentialInheritanceTests
         var credService = Substitute.For<ICredentialService>();
         credService.GetForGroup(groupId).Returns((NetworkCredential?)null);
 
-        var result = ResolveInheritedWalkUp(connection, store, credService);
+        var result = WindowsCredentialService.NearestGroupLogin(connection, store, credService.GetForGroup);
 
         result.Should().BeNull();
     }
@@ -109,41 +107,24 @@ public sealed class CredentialInheritanceTests
         var store = Substitute.For<IConnectionStore>();
         var credService = Substitute.For<ICredentialService>();
 
-        var result = ResolveInheritedWalkUp(connection, store, credService);
+        var result = WindowsCredentialService.NearestGroupLogin(connection, store, credService.GetForGroup);
 
         result.Should().BeNull();
     }
 
     [Fact]
-    public void HasGroupCredentials_ReturnsTrue_WhenGroupHasStoredCredentials()
+    public void ResolveInherited_GroupsThatContainEachOther_StopsLooking()
     {
-        var groupId = Guid.NewGuid();
-        var credService = Substitute.For<ICredentialService>();
-        credService.GetForGroup(groupId).Returns(new NetworkCredential("admin", "pass"));
-        credService.HasGroupCredentials(groupId).Returns(true);
+        var a = new ConnectionGroup { Id = Guid.NewGuid(), Name = "a" };
+        var b = new ConnectionGroup { Id = Guid.NewGuid(), Name = "b", ParentGroupId = a.Id };
+        a.ParentGroupId = b.Id;
+        var store = Substitute.For<IConnectionStore>();
+        store.GetGroupById(a.Id).Returns(a);
+        store.GetGroupById(b.Id).Returns(b);
 
-        credService.HasGroupCredentials(groupId).Should().BeTrue();
-    }
+        var result = WindowsCredentialService.NearestGroupLogin(
+            new ConnectionModel { Name = "s", Hostname = "s", GroupId = a.Id }, store, _ => null);
 
-    /// <summary>
-    /// Helper that mirrors the ResolveInherited walk-up logic from WindowsCredentialService.
-    /// This lets us test the algorithm with mocked dependencies without hitting the real Credential Manager.
-    /// </summary>
-    private static NetworkCredential? ResolveInheritedWalkUp(
-        ConnectionModel connection,
-        IConnectionStore store,
-        ICredentialService credService)
-    {
-        var groupId = connection.GroupId;
-        while (groupId.HasValue)
-        {
-            var cred = credService.GetForGroup(groupId.Value);
-            if (cred is not null)
-                return cred;
-
-            var group = store.GetGroupById(groupId.Value);
-            groupId = group?.ParentGroupId;
-        }
-        return null;
+        result.Should().BeNull();
     }
 }

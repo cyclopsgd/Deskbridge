@@ -68,6 +68,7 @@ public sealed class RedactSensitivePolicyTests
     [InlineData("CredentialData")]
     [InlineData("ApiKey")]
     [InlineData("ResolvedPassword")]
+    [InlineData("PasswordToRemember")]
     [InlineData("MasterPassword")]
     public void TryDestructure_RedactsEveryDenylistedName(string propertyName)
     {
@@ -84,6 +85,7 @@ public sealed class RedactSensitivePolicyTests
             "CredentialData" => new { CredentialData = "hunter2" },
             "ApiKey" => new { ApiKey = "hunter2" },
             "ResolvedPassword" => new { ResolvedPassword = "hunter2" },
+            "PasswordToRemember" => new { PasswordToRemember = "hunter2" },
             "MasterPassword" => new { MasterPassword = "hunter2" },
             _ => throw new ArgumentOutOfRangeException(nameof(propertyName)),
         };

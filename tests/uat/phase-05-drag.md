@@ -21,9 +21,9 @@ left-click switch.
 - [ ] Hold left mouse button on tab 2. Drag horizontally to the right past
   tab 3 but stop on its right-half. After moving past ~12px (3x system drag
   threshold), a **2px vertical line** appears on the **right edge** of tab 3.
-  - Line is crisp, 2px thick, **accent blue** (#007ACC, matches active-tab
-    accent border + status bar background + rail-selected indicator).
-  - Line is 30px tall — full tab-bar height.
+  - Line is crisp, 2px thick, **accent blue** (the accent colour of
+    selected rows).
+  - Line is as tall as a tab.
 - [ ] Drag to the **left half** of tab 3. Line moves to the **left edge** of tab 3.
 - [ ] Drag away from any tab (empty area past the last tab). No line shown —
   the drop-to-end path is silent.

@@ -2,654 +2,366 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-    xmlns:models="clr-namespace:Deskbridge.Models"
     xmlns:behaviors="clr-namespace:Deskbridge.Behaviors"
     xmlns:controls="clr-namespace:Deskbridge.Controls"
+    xmlns:views="clr-namespace:Deskbridge.Views"
     Title="{Binding Title}"
     Icon="Assets/app.ico"
-    Width="1100" Height="700"
+    Width="1240" Height="780"
+    MinWidth="640" MinHeight="420"
     ExtendsContentIntoTitleBar="True"
     WindowBackdropType="Mica"
     WindowCornerPreference="Round"
     WindowStartupLocation="CenterScreen">
 
-    <!-- Keyboard shortcuts -->
-    <ui:FluentWindow.InputBindings>
-        <KeyBinding Gesture="Ctrl+W" Command="{Binding CloseTabCommand}" CommandParameter="{Binding ActiveTab}" />
-        <KeyBinding Gesture="Ctrl+N" Command="{Binding ConnectionTree.NewConnectionCommand}" />
-        <!-- NOTE: Ctrl+Tab and Ctrl+Shift+Tab cannot be reliably bound via XAML KeyBinding
-             (WPF intercepts them for tab navigation). These will be wired in Phase 5
-             via code-behind PreviewKeyDown handling when tabs are functional. -->
-    </ui:FluentWindow.InputBindings>
+    <!-- All keyboard shortcuts live in KeyboardShortcutRouter, called from OnPreviewKeyDown. A
+         KeyBinding here would run without asking whether the app is locked. -->
 
+    <!-- Two layers over the whole window: the shell with its dialogs, and the lock screen on top.
+         The title bar sits outside both, so the window can still be moved, minimised and closed
+         while the app is locked. -->
     <Grid>
-        <!-- Audit U10: chrome sizes come from SpacingResources tokens; rows that
-             hold a fixed-height element are Auto so the element is the single
-             authority for its height. -->
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />  <!-- Row 0: TitleBar (TitleBarHeight) -->
-            <RowDefinition Height="*" />     <!-- Row 1: Main content area -->
-            <RowDefinition Height="Auto" />  <!-- Row 2: Status bar (StatusBarHeight) -->
+            <RowDefinition Height="Auto" />  <!-- Title bar, gone in full screen -->
+            <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Title Bar -->
-        <ui:TitleBar Grid.Row="0" Title="Deskbridge" Height="{StaticResource TitleBarHeight}" />
+        <!-- Provides the window buttons, and moving the window by the free space next to the tabs.
+             The tabs lie on top of it, and OnTitleBarMessage tells it where they are. -->
+        <ui:TitleBar x:Name="AppTitleBar" Grid.Row="0" Title=""
+                     Height="{StaticResource TitleBarHeight}">
+            <ui:TitleBar.Style>
+                <Style TargetType="ui:TitleBar" BasedOn="{StaticResource {x:Type ui:TitleBar}}">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsFullscreen}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <!-- WPF-UI's window buttons work by their last position, visible or not -->
+                            <Setter Property="IsHitTestVisible" Value="False" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </ui:TitleBar.Style>
+            <ui:TitleBar.Icon>
+                <!-- A symbol, because the dark app icon all but disappears on a dark title bar -->
+                <ui:SymbolIcon Symbol="Desktop24" FontSize="20"
+                    Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}">
+                    <!-- Level with the tabs, which stand on the bottom edge -->
+                    <ui:SymbolIcon.RenderTransform>
+                        <TranslateTransform Y="5" />
+                    </ui:SymbolIcon.RenderTransform>
+                </ui:SymbolIcon>
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
 
-        <!-- Main content area -->
-        <Grid Grid.Row="1">
+    <Grid x:Name="ShellRoot" Grid.Row="0" Grid.RowSpan="2">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />  <!-- Tabs, over the title bar -->
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Nothing here has a background, so that the free space belongs to the title bar. -->
+        <Grid x:Name="TabStrip">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Setter Property="Height" Value="{StaticResource TitleBarHeight}" />
+                    <Setter Property="Margin" Value="48,0,0,0" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsFullscreen}" Value="True">
+                            <Setter Property="Height" Value="{StaticResource FullscreenTabStripHeight}" />
+                            <Setter Property="Margin" Value="8,0,0,0" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />  <!-- Column 0: Icon rail (IconRailWidth) -->
-                <ColumnDefinition Width="Auto" />  <!-- Column 1: Slide-out panel (PanelWidth) -->
-                <ColumnDefinition Width="*" />     <!-- Column 2: Editor area -->
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <!-- Icon Rail (Column 0) -->
-            <Border Grid.Column="0"
-                Width="{StaticResource IconRailWidth}"
-                Background="{DynamicResource DeskbridgePanelBackgroundBrush}"
-                BorderBrush="{StaticResource PanelEdgeGradientVertical}"
-                BorderThickness="0,0,1,0">
-                <DockPanel>
-                    <!-- Settings button pinned to bottom (VS Code convention, D-05) -->
-                    <Border DockPanel.Dock="Bottom" CornerRadius="4">
-                        <Border.Background>
-                            <SolidColorBrush x:Name="SettingsBtnBrush" Color="Transparent" />
-                        </Border.Background>
-                        <Border.Triggers>
-                            <EventTrigger RoutedEvent="MouseEnter">
-                                <BeginStoryboard x:Name="SettingsHoverEnter">
-                                    <Storyboard>
-                                        <ColorAnimation Storyboard.TargetName="SettingsBtnBrush"
-                                            Storyboard.TargetProperty="Color"
-                                            To="{StaticResource SubtleFillColorSecondary}"
-                                            Duration="0:0:0.15" />
-                                    </Storyboard>
-                                </BeginStoryboard>
-                            </EventTrigger>
-                            <EventTrigger RoutedEvent="MouseLeave">
-                                <BeginStoryboard x:Name="SettingsHoverExit">
-                                    <Storyboard FillBehavior="Stop">
-                                        <ColorAnimation Storyboard.TargetName="SettingsBtnBrush"
-                                            Storyboard.TargetProperty="Color"
-                                            To="Transparent"
-                                            Duration="0:0:0.15" />
-                                    </Storyboard>
-                                </BeginStoryboard>
-                            </EventTrigger>
-                        </Border.Triggers>
-                        <ui:Button
-                            Appearance="Transparent"
-                            Icon="{ui:SymbolIcon Settings24}"
-                            Width="{StaticResource IconRailWidth}"
-                            Height="{StaticResource IconRailWidth}"
-                            Padding="0"
-                            Command="{Binding TogglePanelCommand}"
-                            CommandParameter="{x:Static models:PanelMode.Settings}"
-                            AutomationProperties.Name="Settings">
-                            <ui:Button.Style>
-                                <Style TargetType="ui:Button" BasedOn="{StaticResource DefaultUiButtonStyle}">
-                                    <Setter Property="BorderThickness" Value="2,0,0,0" />
-                                    <Setter Property="BorderBrush" Value="Transparent" />
-                                    <Setter Property="Background" Value="Transparent" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsSettingsActive}" Value="True">
-                                            <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </ui:Button.Style>
-                        </ui:Button>
-                    </Border>
-
-                    <!-- Top icons: Connections and Search -->
-                    <StackPanel>
-                        <Border CornerRadius="4">
-                            <Border.Background>
-                                <SolidColorBrush x:Name="ConnBtnBrush" Color="Transparent" />
-                            </Border.Background>
-                            <Border.Triggers>
-                                <EventTrigger RoutedEvent="MouseEnter">
-                                    <BeginStoryboard x:Name="ConnHoverEnter">
-                                        <Storyboard>
-                                            <ColorAnimation Storyboard.TargetName="ConnBtnBrush"
-                                                Storyboard.TargetProperty="Color"
-                                                To="{StaticResource SubtleFillColorSecondary}"
-                                                Duration="0:0:0.15" />
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </EventTrigger>
-                                <EventTrigger RoutedEvent="MouseLeave">
-                                    <BeginStoryboard x:Name="ConnHoverExit">
-                                        <Storyboard FillBehavior="Stop">
-                                            <ColorAnimation Storyboard.TargetName="ConnBtnBrush"
-                                                Storyboard.TargetProperty="Color"
-                                                To="Transparent"
-                                                Duration="0:0:0.15" />
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </EventTrigger>
-                            </Border.Triggers>
-                            <ui:Button
-                                Appearance="Transparent"
-                                Icon="{ui:SymbolIcon PlugConnected24}"
-                                Width="{StaticResource IconRailWidth}"
-                                Height="{StaticResource IconRailWidth}"
-                                Padding="0"
-                                Command="{Binding TogglePanelCommand}"
-                                CommandParameter="{x:Static models:PanelMode.Connections}"
-                                AutomationProperties.Name="Connections">
-                                <ui:Button.Style>
-                                    <Style TargetType="ui:Button" BasedOn="{StaticResource DefaultUiButtonStyle}">
-                                        <Setter Property="BorderThickness" Value="2,0,0,0" />
-                                        <Setter Property="BorderBrush" Value="Transparent" />
-                                        <Setter Property="Background" Value="Transparent" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsConnectionsActive}" Value="True">
-                                                <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </ui:Button.Style>
-                            </ui:Button>
-                        </Border>
-
-                        <!-- Search icon hidden — feature not yet implemented -->
-                    </StackPanel>
-                </DockPanel>
-            </Border>
-
-            <!-- Slide-out Panel (Column 1) -->
-            <Border Grid.Column="1"
-                Width="{StaticResource PanelWidth}"
-                Visibility="{Binding IsPanelVisible, Converter={StaticResource BoolToVisibility}}"
-                Background="{DynamicResource DeskbridgePanelBackgroundBrush}"
-                BorderBrush="{StaticResource PanelEdgeGradientVertical}"
-                BorderThickness="0,0,1,0">
-                <DockPanel>
-                    <!-- Panel header -->
-                    <ContentControl DockPanel.Dock="Top">
-                        <ContentControl.Style>
-                            <Style TargetType="ContentControl">
-                                <Setter Property="Content">
-                                    <Setter.Value>
-                                        <TextBlock Text="CONNECTIONS"
-                                            Style="{StaticResource SectionLabelStyle}"
-                                            Margin="12,8" />
-                                    </Setter.Value>
-                                </Setter>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding ActivePanelMode}" Value="{x:Static models:PanelMode.Search}">
-                                        <Setter Property="Content">
-                                            <Setter.Value>
-                                                <TextBlock Text="SEARCH"
-                                                    Style="{StaticResource SectionLabelStyle}"
-                                                    Margin="12,8" />
-                                            </Setter.Value>
-                                        </Setter>
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding ActivePanelMode}" Value="{x:Static models:PanelMode.Settings}">
-                                        <Setter Property="Content">
-                                            <Setter.Value>
-                                                <TextBlock Text="SETTINGS"
-                                                    Style="{StaticResource SectionLabelStyle}"
-                                                    Margin="12,8" />
-                                            </Setter.Value>
-                                        </Setter>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </ContentControl.Style>
-                    </ContentControl>
-
-                    <!-- Panel content area (Grid with visibility-switched children) -->
-                    <Grid>
-                        <!-- Connections panel: ConnectionTreeControl injected via code-behind -->
-                        <ContentControl x:Name="ConnectionsContent"
-                            Visibility="{Binding IsConnectionsActive, Converter={StaticResource BoolToVisibility}}" />
-
-                        <!-- Search placeholder -->
-                        <TextBlock Text="Search will appear here"
-                            Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                            HorizontalAlignment="Center" VerticalAlignment="Center"
-                            Visibility="{Binding IsSearchActive, Converter={StaticResource BoolToVisibility}}" />
-
-                        <!--
-                            Phase 6 Plan 06-04 (SEC-03 / SEC-05): Security section per UI-SPEC
-                            §Settings Panel Additions (lines 182-196). Replaces the Phase 2
-                            "Settings will appear here" placeholder. SecuritySettingsRecord is
-                            bound via MainWindowViewModel.AutoLockTimeoutMinutes / LockOnMinimise
-                            with persistence through IWindowStateService (Plan 06-02 NOTF-04).
-                        -->
-                        <ScrollViewer VerticalScrollBarVisibility="Auto"
-                                      HorizontalScrollBarVisibility="Disabled"
-                                      Visibility="{Binding IsSettingsActive, Converter={StaticResource BoolToVisibility}}">
-                        <StackPanel Margin="{StaticResource PanelContentMargin}">
-
-                            <!-- Phase 14 Plan 14-02 (UX-02): Appearance section for text scaling -->
-                            <TextBlock Text="APPEARANCE"
-                                       Style="{StaticResource SectionLabelStyle}"
-                                       Margin="{StaticResource SectionLabelMargin}" />
-                            <Border Style="{StaticResource CardContainerStyle}">
-                                <StackPanel>
-                                    <TextBlock Text="Text size"
-                                               Style="{StaticResource FieldLabelStyle}" />
-                                    <ComboBox ItemsSource="{Binding TextScaleOptions}"
-                                              SelectedValue="{Binding TextScale}"
-                                              SelectedValuePath="Value"
-                                              Margin="{StaticResource FormFieldSpacing}">
-                                        <ComboBox.ItemTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding DisplayName}" />
-                                            </DataTemplate>
-                                        </ComboBox.ItemTemplate>
-                                    </ComboBox>
-                                </StackPanel>
-                            </Border>
-
-                            <TextBlock Text="SECURITY"
-                                       Style="{StaticResource SectionLabelStyle}"
-                                       Margin="{StaticResource SectionLabelMarginBetween}" />
-                            <Border Style="{StaticResource CardContainerStyle}">
-                                <StackPanel>
-                                    <!-- Require Password/PIN toggle -->
-                                    <TextBlock Text="Require password/PIN"
-                                               Style="{StaticResource BodyStyle}"
-                                               TextWrapping="Wrap" />
-                                    <ui:ToggleSwitch IsChecked="{Binding RequireMasterPassword}"
-                                                     Margin="0,4,0,12" />
-
-                                    <!-- Separator -->
-                                    <Border Style="{StaticResource SeparatorStyle}" />
-
-                                    <!-- Auto-lock controls greyed out when password disabled -->
-                                    <StackPanel IsEnabled="{Binding IsLockControlsEnabled}">
-                                        <TextBlock Text="Auto-lock timeout"
-                                                   Style="{StaticResource FieldLabelStyle}" />
-                                        <ui:NumberBox Minimum="1" Maximum="1440"
-                                                      Value="{Binding AutoLockTimeoutMinutes, UpdateSourceTrigger=LostFocus}"
-                                                      Margin="{StaticResource FormFieldSpacing}" />
-                                        <TextBlock Text="Lock on minimise"
-                                                   Style="{StaticResource BodyStyle}"
-                                                   TextWrapping="Wrap" />
-                                        <ui:ToggleSwitch IsChecked="{Binding LockOnMinimise}"
-                                                         Margin="0,4,0,12" />
-
-                                        <!-- Separator -->
-                                        <Border Style="{StaticResource SeparatorStyle}" />
-
-                                        <!-- Change Password/PIN button -->
-                                        <ui:Button x:Name="ChangePasswordButton"
-                                                   Content="{Binding ChangePasswordLabel}"
-                                                   Appearance="Secondary"
-                                                   HorizontalAlignment="Stretch"
-                                                   Click="ChangePasswordButton_Click" />
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Phase 18 Plan 18-03: BULK OPERATIONS section (D-04/D-05) -->
-                            <TextBlock Text="BULK OPERATIONS"
-                                       Style="{StaticResource SectionLabelStyle}"
-                                       Margin="{StaticResource SectionLabelMarginBetween}" />
-                            <Border Style="{StaticResource CardContainerStyle}">
-                                <StackPanel>
-                                    <TextBlock Text="Confirm before bulk operations"
-                                               Style="{StaticResource BodyStyle}"
-                                               TextWrapping="Wrap" />
-                                    <ui:ToggleSwitch IsChecked="{Binding ConfirmBeforeBulkOperations}"
-                                                     Margin="0,4,0,12" />
-
-                                    <!-- Separator -->
-                                    <Border Style="{StaticResource SeparatorStyle}" />
-
-                                    <TextBlock Text="Session limit warning"
-                                               Style="{StaticResource FieldLabelStyle}" />
-                                    <ComboBox ItemsSource="{Binding SessionLimitOptions}"
-                                              SelectedValue="{Binding GdiWarningThreshold}"
-                                              SelectedValuePath="Value"
-                                              Margin="{StaticResource FormFieldSpacing}">
-                                        <ComboBox.ItemTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding DisplayName}" />
-                                            </DataTemplate>
-                                        </ComboBox.ItemTemplate>
-                                    </ComboBox>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Phase 7 Plan 07-04: DATA section for import/export -->
-                            <TextBlock Text="DATA"
-                                       Style="{StaticResource SectionLabelStyle}"
-                                       Margin="{StaticResource SectionLabelMarginBetween}" />
-                            <Border Style="{StaticResource CardContainerStyle}">
-                                <StackPanel>
-                                    <ui:Button Content="Import Connections…"
-                                               Icon="{ui:SymbolIcon ArrowImport24}"
-                                               HorizontalAlignment="Stretch" Margin="0,0,0,8"
-                                               Click="ImportConnectionsButton_Click" />
-                                    <ui:Button Content="Export as JSON"
-                                               Icon="{ui:SymbolIcon ArrowExportLtr24}"
-                                               HorizontalAlignment="Stretch" Margin="0,0,0,8"
-                                               Click="ExportJsonButton_Click" />
-                                    <ui:Button Content="Export as CSV"
-                                               Icon="{ui:SymbolIcon ArrowExportLtr24}"
-                                               HorizontalAlignment="Stretch"
-                                               Click="ExportCsvButton_Click" />
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Phase 18 Plan 18-03: UNINSTALL section (D-07/D-08/D-09) -->
-                            <TextBlock Text="UNINSTALL"
-                                       Style="{StaticResource SectionLabelStyle}"
-                                       Margin="{StaticResource SectionLabelMarginBetween}" />
-                            <Border Style="{StaticResource CardContainerStyle}">
-                                <StackPanel>
-                                    <TextBlock Text="Clean up application data on uninstall"
-                                               Style="{StaticResource BodyStyle}"
-                                               TextWrapping="Wrap" />
-                                    <ui:ToggleSwitch IsChecked="{Binding CleanUpOnUninstall}"
-                                                     Margin="0,4,0,4" />
-                                    <TextBlock Text="Removes connections, credentials, logs, and settings from %AppData% during uninstall."
-                                               Style="{StaticResource HintStyle}"
-                                               TextWrapping="Wrap" />
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                        </ScrollViewer>
-                    </Grid>
-                </DockPanel>
-            </Border>
-
-            <!-- Editor Area (Column 2) -->
-            <Grid Grid.Column="2">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />  <!-- Row 0: Tab bar (TabBarHeight) -->
-                    <RowDefinition Height="*" />     <!-- Row 1: Viewport -->
-                </Grid.RowDefinitions>
-
-                <!-- Tab Bar (Editor Row 0, D-06 custom, D-07 always visible) -->
-                <Border Grid.Row="0"
-                    Height="{StaticResource TabBarHeight}"
-                    Background="{DynamicResource DeskbridgePanelBackgroundBrush}"
-                    BorderBrush="{StaticResource PanelEdgeGradientHorizontal}"
-                    BorderThickness="0,0,0,1">
-                    <ScrollViewer HorizontalScrollBarVisibility="Auto"
-                                  VerticalScrollBarVisibility="Disabled">
-                        <ItemsControl ItemsSource="{Binding Tabs}"
-                            behaviors:TabReorderBehavior.EnableReorder="True">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <StackPanel Orientation="Horizontal" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Border x:Name="TabBorder" Height="{StaticResource TabBarHeight}" Padding="8,0"
-                                        Margin="0,0,1,0"
-                                        Cursor="Hand"
-                                        BorderThickness="0,2,0,0"
-                                        ToolTip="{Binding TooltipText}">
-                                        <!-- TAB-01v2: Named brush for Storyboard animation targeting (Phase 10 pattern) -->
-                                        <Border.Background>
-                                            <SolidColorBrush x:Name="TabBrush" Color="Transparent" />
-                                        </Border.Background>
-                                        <Border.Style>
-                                            <Style TargetType="Border">
-                                                <Setter Property="BorderBrush" Value="Transparent" />
-                                            </Style>
-                                        </Border.Style>
-
-                                        <!-- D-07 context menu: Close / Close Others / Close All. No icons, no separators, no extra items. -->
-                                        <Border.ContextMenu>
-                                            <ContextMenu>
-                                                <MenuItem Header="Close"
-                                                    Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                    CommandParameter="{Binding}" />
-                                                <MenuItem Header="Close Others"
-                                                    Command="{Binding DataContext.CloseOtherTabsCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                    CommandParameter="{Binding}" />
-                                                <MenuItem Header="Close All"
-                                                    Command="{Binding DataContext.CloseAllTabsCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}" />
-                                            </ContextMenu>
-                                        </Border.ContextMenu>
-
-                                        <Border.InputBindings>
-                                            <MouseBinding MouseAction="MiddleClick"
-                                                Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                CommandParameter="{Binding}" />
-                                            <MouseBinding MouseAction="LeftClick"
-                                                Command="{Binding DataContext.SwitchTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                CommandParameter="{Binding}" />
-                                        </Border.InputBindings>
-
-                                        <Grid>
-                                            <!-- TAB-03v2: State tint overlay (behind content, does not compete with hover/active animation) -->
-                                            <Rectangle x:Name="StateTint" Opacity="0.05" IsHitTestVisible="False"
-                                                Margin="-8,0,-8,0">
-                                                <Rectangle.Style>
-                                                    <Style TargetType="Rectangle">
-                                                        <Setter Property="Fill" Value="Transparent" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding State}" Value="Connected">
-                                                                <Setter Property="Fill" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding State}" Value="Reconnecting">
-                                                                <Setter Property="Fill" Value="{DynamicResource DeskbridgeWarningBrush}" />
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding State}" Value="Error">
-                                                                <Setter Property="Fill" Value="{DynamicResource DeskbridgeErrorBrush}" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Rectangle.Style>
-                                            </Rectangle>
-
-                                            <!-- Existing content (StackPanel with indicators + title + close button) -->
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <!-- D-12 Connecting indicator (12px ProgressRing). Mutually exclusive with amber/red dots. -->
-                                                <ui:ProgressRing IsIndeterminate="True"
-                                                    Width="12" Height="12" Margin="0,0,8,0"
-                                                    VerticalAlignment="Center"
-                                                    Visibility="{Binding IsConnecting, Converter={StaticResource BoolToVisibility}}" />
-                                                <!-- D-12 Reconnecting dot (8px amber Ellipse, DeskbridgeWarningBrush #FFCC02). -->
-                                                <Ellipse Width="8" Height="8" Margin="0,0,8,0"
-                                                    VerticalAlignment="Center"
-                                                    Fill="{DynamicResource DeskbridgeWarningBrush}"
-                                                    Visibility="{Binding IsReconnecting, Converter={StaticResource BoolToVisibility}}" />
-                                                <!-- D-12 Error dot (8px red Ellipse, DeskbridgeErrorBrush #F44747). -->
-                                                <Ellipse Width="8" Height="8" Margin="0,0,8,0"
-                                                    VerticalAlignment="Center"
-                                                    Fill="{DynamicResource DeskbridgeErrorBrush}"
-                                                    Visibility="{Binding IsError, Converter={StaticResource BoolToVisibility}}" />
-                                                <!-- Tab title. UI-SPEC §Tab Bar Internal Layout: MinWidth 96, MaxWidth 240, CharacterEllipsis. -->
-                                                <TextBlock Text="{Binding Title}" FontSize="14"
-                                                    MinWidth="96" MaxWidth="240"
-                                                    TextTrimming="CharacterEllipsis"
-                                                    VerticalAlignment="Center">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
-                                                            <Setter Property="FontWeight" Value="Regular" />
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-                                                                    <Setter Property="FontWeight" Value="SemiBold" />
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                                <!-- TAB-02v2: Close button hidden by default (Opacity=0), revealed on hover via DataTemplate.Triggers -->
-                                                <ui:Button x:Name="CloseBtn" Appearance="Transparent"
-                                                    Icon="{ui:SymbolIcon Dismiss16}"
-                                                    Width="16" Height="16" Margin="4,0,0,0"
-                                                    Padding="0" Opacity="0"
-                                                    Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                    CommandParameter="{Binding}" />
-                                            </StackPanel>
-                                        </Grid>
-                                    </Border>
-
-                                    <!-- TAB-01v2/02v2: DataTemplate-level triggers for cross-element Storyboard animation.
-                                         Hover trigger BEFORE active DataTrigger so active takes precedence (WPF: later trigger wins). -->
-                                    <DataTemplate.Triggers>
-                                        <!-- Hover: animate TabBrush background + fade in close button -->
-                                        <Trigger SourceName="TabBorder" Property="IsMouseOver" Value="True">
-                                            <Trigger.EnterActions>
-                                                <BeginStoryboard x:Name="HoverEnter">
-                                                    <Storyboard>
-                                                        <ColorAnimation Storyboard.TargetName="TabBrush"
-                                                            Storyboard.TargetProperty="Color"
-                                                            To="{StaticResource SubtleFillColorSecondary}"
-                                                            Duration="0:0:0.15" />
-                                                        <DoubleAnimation Storyboard.TargetName="CloseBtn"
-                                                            Storyboard.TargetProperty="Opacity"
-                                                            To="1" Duration="0:0:0.15" />
-                                                    </Storyboard>
-                                                </BeginStoryboard>
-                                            </Trigger.EnterActions>
-                                            <Trigger.ExitActions>
-                                                <BeginStoryboard x:Name="HoverExit">
-                                                    <Storyboard FillBehavior="Stop">
-                                                        <ColorAnimation Storyboard.TargetName="TabBrush"
-                                                            Storyboard.TargetProperty="Color"
-                                                            To="Transparent"
-                                                            Duration="0:0:0.15" />
-                                                        <DoubleAnimation Storyboard.TargetName="CloseBtn"
-                                                            Storyboard.TargetProperty="Opacity"
-                                                            To="0" Duration="0:0:0.15" />
-                                                    </Storyboard>
-                                                </BeginStoryboard>
-                                            </Trigger.ExitActions>
-                                        </Trigger>
-
-                                        <!-- Active tab: animate background + set accent border + keep close button visible -->
-                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                            <DataTrigger.EnterActions>
-                                                <BeginStoryboard x:Name="ActiveEnter">
-                                                    <Storyboard>
-                                                        <ColorAnimation Storyboard.TargetName="TabBrush"
-                                                            Storyboard.TargetProperty="Color"
-                                                            To="{StaticResource SubtleFillColorSecondary}"
-                                                            Duration="0:0:0.12" />
-                                                    </Storyboard>
-                                                </BeginStoryboard>
-                                            </DataTrigger.EnterActions>
-                                            <DataTrigger.ExitActions>
-                                                <BeginStoryboard x:Name="ActiveExit">
-                                                    <Storyboard>
-                                                        <ColorAnimation Storyboard.TargetName="TabBrush"
-                                                            Storyboard.TargetProperty="Color"
-                                                            To="Transparent"
-                                                            Duration="0:0:0.15" />
-                                                    </Storyboard>
-                                                </BeginStoryboard>
-                                            </DataTrigger.ExitActions>
-                                            <Setter TargetName="TabBorder" Property="BorderBrush" Value="{DynamicResource SystemAccentColorPrimaryBrush}" />
-                                            <Setter TargetName="CloseBtn" Property="Opacity" Value="1" />
-                                        </DataTrigger>
-                                    </DataTemplate.Triggers>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
-                </Border>
-
-                <!-- Viewport (Editor Row 1, D-08 empty state, SHEL-07 airspace-safe) -->
-                <Border Grid.Row="1"
-                    Background="{DynamicResource ApplicationBackgroundBrush}">
-                    <Grid x:Name="ViewportGrid">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
-                            Visibility="{Binding HasNoTabs, Converter={StaticResource BoolToVisibility}}">
-                            <ui:SymbolIcon Symbol="Desktop24" FontSize="48"
-                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                HorizontalAlignment="Center" Margin="0,0,0,16" />
-                            <TextBlock Text="Deskbridge"
-                                Style="{StaticResource SubtitleStyle}"
-                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                HorizontalAlignment="Center" />
-                            <TextBlock Text="Open a connection to get started"
-                                Style="{StaticResource HintStyle}"
-                                HorizontalAlignment="Center" Margin="0,4,0,16" />
-                            <ui:Button Content="New Connection"
-                                Appearance="Secondary"
-                                Icon="{ui:SymbolIcon Add24}"
-                                Command="{Binding ConnectionTree.NewConnectionCommand}"
-                                HorizontalAlignment="Center" />
-                        </StackPanel>
-                        <!-- Snapshot Image for drag/resize (RDP-09, D-13). Collapsed by default;
-                             AirspaceSwapper toggles on WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE. -->
-                        <Image x:Name="ViewportSnapshot" Stretch="Fill" Visibility="Collapsed" />
-                        <!-- Phase 5 D-04: persistent multi-host container. Every WindowsFormsHost
-                             is parented HERE exactly once on HostMounted and removed ONLY on
-                             HostUnmounted (tab close). Tab switch toggles Visibility per child
-                             via MainWindow.xaml.cs SetActiveHostVisibility (Tag-keyed). NEVER
-                             re-parent a WFH after AxHost init — tears down HwndSource, breaks
-                             the RDP session, and can trigger UCEERR_RENDERTHREADFAILURE
-                             (dotnet/wpf #3719). See WINFORMS-HOST-AIRSPACE §Option 3. -->
-                        <Grid x:Name="HostContainer" />
-                    </Grid>
-                </Border>
-            </Grid>
-        </Grid>
-
-        <!-- Status Bar (Root Grid Row 2) -->
-        <Border Grid.Row="2"
-            Height="{StaticResource StatusBarHeight}"
-            Background="{DynamicResource SystemAccentColorPrimaryBrush}">
-            <DockPanel Margin="{StaticResource StatusBarContentMargin}">
-                <TextBlock DockPanel.Dock="Right"
-                    Text="{Binding StatusSecondary}"
-                    Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
-                    VerticalAlignment="Center" FontSize="12"
-                    HorizontalAlignment="Right" />
-
-                <!-- Phase 7 Plan 07-01 (UPD-02): update badge — visible when update available.
-                     ArrowDownload24 icon + version text. Clicking triggers download + confirm. -->
-                <Button DockPanel.Dock="Right"
-                    Visibility="{Binding UpdateAvailable, Converter={StaticResource BoolToVisibility}}"
-                    Command="{Binding ApplyUpdateCommand}"
-                    ToolTip="{Binding UpdateVersion, StringFormat='Update v{0} available — click to download'}"
-                    Background="Transparent" BorderThickness="0"
-                    Padding="4,0" Margin="4,0" Cursor="Hand"
-                    VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal">
+                <Button Style="{StaticResource IconButtonStyle}"
+                        Width="34" Height="30" Margin="0,0,4,2" VerticalAlignment="Bottom"
+                        ToolTip="Show or hide the list"
+                        Command="{Binding TogglePanelCommand}"
+                        Visibility="{Binding IsFullscreen, Converter={StaticResource InverseBoolToVisibility}}">
+                    <ui:SymbolIcon Symbol="PanelLeft20" FontSize="18" />
+                </Button>
+                <Button Style="{StaticResource PageTabStyle}"
+                        Tag="{Binding IsHomeShown}"
+                        AutomationProperties.Name="Home"
+                        Command="{Binding ShowHomeCommand}">
                     <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="ArrowDownload24"
-                            FontSize="14"
-                            Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
-                        <TextBlock Text="{Binding UpdateVersion, StringFormat='v{0}'}"
-                            FontSize="11" Margin="4,0,0,0"
-                            Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
-                            VerticalAlignment="Center" />
+                        <ui:SymbolIcon Symbol="Home20" FontSize="18" Margin="0,0,8,0" />
+                        <TextBlock Text="Home" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
+            </StackPanel>
 
-                <!-- Phase 7 Plan 07-01 (UPD-02): download progress indicator.
-                     Replaces badge during download. ProgressRing + percentage text. -->
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
-                    Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}"
-                    Margin="4,0">
+            <!-- As wide as its tabs, and scrolls when they don't fit -->
+            <ScrollViewer x:Name="TabScroller" Grid.Column="1"
+                          HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollBarVisibility="Disabled"
+                          Focusable="False"
+                          PreviewMouseWheel="TabScroller_PreviewMouseWheel">
+                <StackPanel Orientation="Horizontal">
+                    <ItemsControl x:Name="TabItems" ItemsSource="{Binding Tabs}"
+                        behaviors:TabReorderBehavior.EnableReorder="True">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border x:Name="TabBorder" Height="{StaticResource TabHeight}" Padding="12,0,6,0"
+                                    Margin="0,0,2,0"
+                                    CornerRadius="{StaticResource TabCornerRadius}"
+                                    Background="Transparent"
+                                    Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                    AutomationProperties.Name="{Binding Title}"
+                                    ToolTip="{Binding TooltipText}">
+
+                                    <!-- A menu is not part of the window's visual tree, so looking for the
+                                         ItemsControl from inside it finds nothing. The tab carries the window's
+                                         view model in its Tag, and the menu reads it from there. -->
+                                    <Border.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="Close"
+                                                Command="{Binding PlacementTarget.Tag.CloseTabCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                CommandParameter="{Binding}" />
+                                            <MenuItem Header="Close others"
+                                                Command="{Binding PlacementTarget.Tag.CloseOtherTabsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                CommandParameter="{Binding}" />
+                                            <MenuItem Header="Close all"
+                                                Command="{Binding PlacementTarget.Tag.CloseAllTabsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                        </ContextMenu>
+                                    </Border.ContextMenu>
+
+                                    <Border.InputBindings>
+                                        <MouseBinding MouseAction="MiddleClick"
+                                            Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                            CommandParameter="{Binding}" />
+                                        <MouseBinding MouseAction="LeftClick"
+                                            Command="{Binding DataContext.SwitchTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                            CommandParameter="{Binding}" />
+                                    </Border.InputBindings>
+
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <!-- One of these: connecting, or the state as a colour -->
+                                        <ui:ProgressRing IsIndeterminate="True"
+                                            Width="12" Height="12" Margin="0,0,8,0"
+                                            VerticalAlignment="Center"
+                                            Visibility="{Binding IsConnecting, Converter={StaticResource BoolToVisibility}}" />
+                                        <Ellipse x:Name="StateDot" Style="{StaticResource StateDotStyle}" Margin="0,0,9,0"
+                                            Visibility="{Binding IsConnecting, Converter={StaticResource InverseBoolToVisibility}}" />
+                                        <TextBlock x:Name="TabTitle" Text="{Binding Title}"
+                                            FontSize="{DynamicResource DeskbridgeBodyFontSize}"
+                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                            MinWidth="40" MaxWidth="190"
+                                            TextTrimming="CharacterEllipsis"
+                                            VerticalAlignment="Center" />
+                                        <Button Style="{StaticResource IconButtonStyle}"
+                                            Width="22" Height="22" Margin="8,0,0,0"
+                                            Focusable="False" ToolTip="Close"
+                                            Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                            CommandParameter="{Binding}">
+                                            <ui:SymbolIcon Symbol="Dismiss12" FontSize="12" />
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding State}" Value="Connected">
+                                        <Setter TargetName="StateDot" Property="Fill" Value="{DynamicResource DeskbridgeSuccessBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding State}" Value="Reconnecting">
+                                        <Setter TargetName="StateDot" Property="Fill" Value="{DynamicResource DeskbridgeWarningBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding State}" Value="Error">
+                                        <Setter TargetName="StateDot" Property="Fill" Value="{DynamicResource DeskbridgeErrorBrush}" />
+                                    </DataTrigger>
+                                    <Trigger SourceName="TabBorder" Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="TabBorder" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                    </Trigger>
+                                    <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                        <Setter TargetName="TabBorder" Property="Background" Value="{DynamicResource DeskbridgePageBackgroundBrush}" />
+                                        <Setter TargetName="TabTitle" Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <Button x:Name="SettingsTab" Style="{StaticResource PageTabStyle}" Padding="12,0,6,0"
+                            Tag="{Binding IsSettingsShown}"
+                            AutomationProperties.Name="Settings tab"
+                            Command="{Binding ShowSettingsCommand}"
+                            Visibility="{Binding IsSettingsOpen, Converter={StaticResource BoolToVisibility}}">
+                        <Button.InputBindings>
+                            <MouseBinding MouseAction="MiddleClick" Command="{Binding CloseSettingsCommand}" />
+                        </Button.InputBindings>
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Settings20" FontSize="18" Margin="0,0,8,0" />
+                            <TextBlock Text="Settings" VerticalAlignment="Center" />
+                            <Button Style="{StaticResource IconButtonStyle}"
+                                    Width="22" Height="22" Margin="8,0,0,0"
+                                    Focusable="False" ToolTip="Close settings"
+                                    Command="{Binding CloseSettingsCommand}">
+                                <ui:SymbolIcon Symbol="Dismiss12" FontSize="12" />
+                            </Button>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                <TextBlock Text="Closing sessions…" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center"
+                           Visibility="{Binding IsClosing, Converter={StaticResource BoolToVisibility}}" />
+                <StackPanel Orientation="Horizontal" ToolTip="Downloading the update"
+                            Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVisibility}}">
                     <ui:ProgressRing Width="14" Height="14" IsIndeterminate="True" />
                     <TextBlock Text="{Binding DownloadProgress, StringFormat='{}{0}%'}"
-                        FontSize="11" Margin="4,0,0,0"
-                        Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
-                        VerticalAlignment="Center" />
+                               Style="{StaticResource CaptionStyle}" Margin="6,0,0,0" VerticalAlignment="Center" />
                 </StackPanel>
+                <ui:Button Content="Update" Appearance="Primary"
+                           MinHeight="28" Padding="10,0"
+                           FontSize="{DynamicResource DeskbridgeCaptionFontSize}"
+                           Command="{Binding ApplyUpdateCommand}"
+                           Visibility="{Binding ShowUpdateButton, Converter={StaticResource BoolToVisibility}}">
+                    <ui:Button.ToolTip>
+                        <ToolTip Content="{Binding UpdateVersion}" ContentStringFormat="Version {0} is ready to download" />
+                    </ui:Button.ToolTip>
+                </ui:Button>
+                <!-- Always there in full screen, in case the remote session keeps F11 for itself -->
+                <ui:Button Content="Exit full screen"
+                           ToolTip="Exit full screen (F11)"
+                           Icon="{ui:SymbolIcon FullScreenMinimize20}"
+                           Appearance="Transparent"
+                           MinHeight="28" Padding="10,0" Margin="6,0"
+                           FontSize="{DynamicResource DeskbridgeCaptionFontSize}"
+                           Command="{Binding ExitFullscreenCommand}"
+                           Visibility="{Binding IsFullscreen, Converter={StaticResource BoolToVisibility}}" />
+            </StackPanel>
 
-                <TextBlock Text="{Binding StatusText}"
-                    Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
-                    VerticalAlignment="Center" FontSize="12" />
+            <!-- Under the window buttons, and a bit more so that there is always something to drag -->
+            <Border Grid.Column="3" Width="176"
+                    Visibility="{Binding IsFullscreen, Converter={StaticResource InverseBoolToVisibility}}" />
+        </Grid>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- The list -->
+            <DockPanel x:Name="SidePanel"
+                       Width="{Binding SidebarWidth}"
+                       Visibility="{Binding IsPanelShown, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel DockPanel.Dock="Bottom" Margin="8,4,8,8">
+                    <Button Style="{StaticResource PanelRowStyle}"
+                            AutomationProperties.Name="Lock" ToolTip="Lock (Ctrl+L)"
+                            Command="{Binding LockAppCommand}"
+                            Visibility="{Binding IsMasterPasswordConfigured, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="LockClosed20" FontSize="18" Margin="0,0,9,0"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="Lock" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource PanelRowStyle}"
+                            Tag="{Binding IsSettingsShown}"
+                            AutomationProperties.Name="Settings"
+                            Command="{Binding ShowSettingsCommand}">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Settings20" FontSize="18" Margin="0,0,9,0"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="Settings" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <!-- ConnectionTreeControl, put here in code -->
+                <ContentControl x:Name="ConnectionsContent" Margin="8,12,8,0" Focusable="False" />
             </DockPanel>
-        </Border>
+
+            <!-- Drag handle on the panel's right edge -->
+            <Thumb x:Name="PanelResizer"
+                   Width="6" HorizontalAlignment="Right" Cursor="SizeWE"
+                   Visibility="{Binding IsPanelShown, Converter={StaticResource BoolToVisibility}}"
+                   DragStarted="PanelResizer_DragStarted"
+                   DragDelta="PanelResizer_DragDelta"
+                   DragCompleted="PanelResizer_DragCompleted">
+                <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="Transparent">
+                            <Border x:Name="Line" Width="2" HorizontalAlignment="Right" Background="Transparent" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Line" Property="Background" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Thumb.Template>
+            </Thumb>
+
+            <!-- The remote desktops. Always here at full size, also under the pages, because new
+                 sessions open at this size. SessionViewport hides them while a page is shown. -->
+            <Grid x:Name="ViewportGrid" Grid.Column="1">
+                <Grid.Style>
+                    <Style TargetType="Grid">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsSessionShown}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource DeskbridgePageBackgroundBrush}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Grid.Style>
+                <!-- Snapshot Image for drag/resize (RDP-09, D-13). Collapsed by default;
+                     AirspaceSwapper toggles on WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE. -->
+                <Image x:Name="ViewportSnapshot" Stretch="Fill" Visibility="Collapsed" />
+                <!-- Phase 5 D-04: persistent multi-host container. Every WindowsFormsHost
+                     is parented HERE exactly once on HostMounted and removed ONLY on
+                     HostUnmounted (tab close). SessionViewport toggles Visibility per child.
+                     NEVER re-parent a WFH after AxHost init — tears down HwndSource, breaks
+                     the RDP session, and can trigger UCEERR_RENDERTHREADFAILURE
+                     (dotnet/wpf #3719). See WINFORMS-HOST-AIRSPACE §Option 3. -->
+                <Grid x:Name="HostContainer" />
+            </Grid>
+
+            <!-- Home and Settings -->
+            <Border Grid.Column="1" Visibility="{Binding IsSessionShown, Converter={StaticResource InverseBoolToVisibility}}"
+                    Background="{DynamicResource DeskbridgePageBackgroundBrush}">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="CornerRadius" Value="{StaticResource PageCornerRadius}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsPanelShown}" Value="False">
+                                <Setter Property="CornerRadius" Value="0" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <Grid>
+                    <views:HomePage x:Name="HomePage" DataContext="{Binding Home}"
+                        Visibility="{Binding DataContext.IsHomeShown, RelativeSource={RelativeSource AncestorType=Grid}, Converter={StaticResource BoolToVisibility}}" />
+                    <views:SettingsPage x:Name="SettingsPage"
+                        Visibility="{Binding IsSettingsShown, Converter={StaticResource BoolToVisibility}}"
+                        ChangePasswordRequested="SettingsPage_ChangePasswordRequested" />
+                </Grid>
+            </Border>
+        </Grid>
 
         <!-- Overlay hosts (LAST children for correct Z-order per Pitfall 4) -->
-        <ui:ContentDialogHost x:Name="RootContentDialog" Grid.Row="0" Grid.RowSpan="3" />
+        <ui:ContentDialogHost x:Name="RootContentDialog" Grid.Row="0" Grid.RowSpan="2" />
 
         <!-- Audit A1 (pre-phase24-audit) + WINFORMS-HOST-AIRSPACE §Popups:
-             the toast stack and the SnackbarPresenter used to be in-window WPF
-             visuals spanning rows 0-2 — the live RDP viewport (a WinForms/ActiveX
-             child HWND) always paints on top of in-window WPF, so every toast and
-             the 15-session GDI snackbar were invisible whenever a session was on
+             the toast stack used to be an in-window WPF visual — the live RDP
+             viewport (a WinForms/ActiveX child HWND) always paints on top of
+             in-window WPF, so every toast was invisible whenever a session was on
              screen (the app's dominant runtime state). A WPF Popup creates its own
              TOP-LEVEL HWND, which occupies its own airspace and renders above any
              WindowsFormsHost (doc-sanctioned mechanism).
@@ -667,13 +379,13 @@
              activation from the RDP session. OverlayPopupRoot deliberately has NO
              Background: with AllowsTransparency=True the popup is a layered
              window, and fully transparent (alpha 0) pixels pass mouse input
-             through to the RDP viewport beneath — only the opaque toast/snackbar
+             through to the RDP viewport beneath — only the opaque toast
              cards are hit-testable.
 
              ACCEPTED TRADE-OFF: as a separate top-level HWND the popup renders
-             above in-window ContentDialog scrims (incl. the lock overlay dialog);
-             ContentDialogHost itself stays in-window because dialog flows already
-             use AirspaceSwapper.SnapshotAndHideAll. Also accepted: WPF force-fits
+             above in-window ContentDialog scrims (it is closed while the app is
+             locked); ContentDialogHost itself stays in-window because dialogs
+             already hide the sessions (DialogCoordinator). Also accepted: WPF force-fits
              a Popup's HWND onto a single monitor, so dragging the window past a
              screen edge (or spanning two monitors) shifts the popup and
              de-anchors the toast stack until the window is back on one screen —
@@ -686,13 +398,6 @@
                PlacementTarget="{Binding ElementName=ViewportGrid}"
                PopupAnimation="None">
             <Grid x:Name="OverlayPopupRoot">
-                <!-- Phase 5 SnackbarPresenter retained — TabHostManager raises the
-                     15-session warning through ISnackbarService (registered against
-                     this x:Name in the MainWindow ctor; XAML namescope connection
-                     works for Popup children). Appearance-based snackbar backgrounds
-                     (Info/Caution) resolve to opaque system fill tokens — no
-                     acrylic/blur over the WFH (WINFORMS-HOST-AIRSPACE §Popups caveat). -->
-                <ui:SnackbarPresenter x:Name="SnackbarPresenter" />
                 <!-- Phase 6 Plan 06-02 (NOTF-01): custom bottom-right toast stack (max 3
                      visible, newest on top, 4th evicts oldest, hover-pause). DataContext
                      is bound to the MainWindowViewModel.ToastStack singleton (inherited
@@ -702,5 +407,9 @@
                                             DataContext="{Binding ToastStack}" />
             </Grid>
         </Popup>
+    </Grid>
+
+        <!-- Lock screen: its own opaque layer, last so nothing in the window can cover it -->
+        <views:LockScreenView x:Name="LockLayer" Grid.Row="1" Visibility="Collapsed" DataContext="{x:Null}" />
     </Grid>
 </ui:FluentWindow>

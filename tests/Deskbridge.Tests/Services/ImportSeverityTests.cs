@@ -14,9 +14,9 @@ namespace Deskbridge.Tests.Services;
 /// for the deterministic Severity / Title rule that drives Step 4's InfoBar.
 ///
 /// Rule:
-///   FailedCount==0                       → Success / "Import Complete"
-///   FailedCount>0 && ImportedCount>0     → Warning / "Import Completed with Errors"
-///   FailedCount>0 && ImportedCount==0    → Error   / "Import Failed"
+///   FailedCount==0                       → Success / "Import complete"
+///   FailedCount>0 && ImportedCount>0     → Warning / "Import finished with errors"
+///   FailedCount>0 && ImportedCount==0    → Error   / "Import failed"
 /// </summary>
 [Trait("Category", "ImportSeverity")]
 public sealed class ImportSeverityTests
@@ -36,6 +36,7 @@ public sealed class ImportSeverityTests
             bus: Substitute.For<IEventBus>(),
             audit: Substitute.For<IAuditLogger>(),
             executor: executor,
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
     }
 
@@ -70,7 +71,7 @@ public sealed class ImportSeverityTests
     {
         var vm = MakeVm();
         vm.ImportedCount = 5;
-        vm.ImportTitleText.Should().Be("Import Complete");
+        vm.ImportTitleText.Should().Be("Import complete");
     }
 
     [Fact]
@@ -79,7 +80,7 @@ public sealed class ImportSeverityTests
         var vm = MakeVm();
         vm.ImportedCount = 5;
         vm.Failures.Add(new FailedImport("X", ImportFailureType.Unknown, "boom"));
-        vm.ImportTitleText.Should().Be("Import Completed with Errors");
+        vm.ImportTitleText.Should().Be("Import finished with errors");
     }
 
     [Fact]
@@ -88,7 +89,7 @@ public sealed class ImportSeverityTests
         var vm = MakeVm();
         vm.ImportedCount = 0;
         vm.Failures.Add(new FailedImport("X", ImportFailureType.Unknown, "boom"));
-        vm.ImportTitleText.Should().Be("Import Failed");
+        vm.ImportTitleText.Should().Be("Import failed");
     }
 
     [Fact]

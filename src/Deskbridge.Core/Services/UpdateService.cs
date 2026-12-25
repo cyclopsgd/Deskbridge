@@ -43,13 +43,15 @@ public class UpdateService : IUpdateService
         _bus = bus;
 
         var source = new GithubSource(repoUrl, accessToken: null, prerelease: useBetaChannel);
-        var options = new UpdateOptions
-        {
-            ExplicitChannel = useBetaChannel ? "beta" : "stable",
-            AllowVersionDowngrade = false,
-        };
-        _mgr = new UpdateManager(source, options);
+        _mgr = new UpdateManager(source, OptionsFor(useBetaChannel));
     }
+
+    /// <summary>The channel names are the ones <c>build.yml</c> publishes to.</summary>
+    internal static UpdateOptions OptionsFor(bool useBetaChannel) => new()
+    {
+        ExplicitChannel = useBetaChannel ? "beta" : "stable",
+        AllowVersionDowngrade = false,
+    };
 
     /// <summary>
     /// Test constructor. Skips <see cref="UpdateManager"/> creation so tests can

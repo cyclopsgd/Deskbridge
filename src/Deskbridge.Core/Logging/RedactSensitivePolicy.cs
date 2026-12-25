@@ -40,6 +40,7 @@ public sealed class RedactSensitivePolicy : IDestructuringPolicy
         "CredentialData",
         "ApiKey",
         "ResolvedPassword",
+        "PasswordToRemember",
         "MasterPassword",
     };
 

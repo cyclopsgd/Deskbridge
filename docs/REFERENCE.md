@@ -39,7 +39,7 @@ This is a greenfield project. No code exists yet. The only pre-existing assets a
 ### Build Order
 1. Solution scaffold — projects, shared build config, app manifest, interop DLLs positioned
 2. Core services — DI container, event bus, notification service, connection pipeline interfaces
-3. WPF shell — WPF-UI FluentWindow, dark theme, icon rail, slide-out panel, tab bar, status bar, viewport layout
+3. WPF shell — WPF-UI FluentWindow, dark theme, tabs in the title bar, side panel, pages, viewport layout
 4. Connection management — model persistence (JSON), TreeView, connection editor dialog, credential storage
 5. RDP integration — ActiveX wrapper, siting, disposal, connect/disconnect lifecycle via pipeline
 6. Tab management — open/close/switch tabs, active-only rendering, disposal on close
@@ -304,7 +304,7 @@ public record AppUnlockedEvent();
 
 Any component can publish or subscribe. Examples:
 - Tab manager subscribes to `ConnectionEstablishedEvent` to open a tab
-- Status bar subscribes to `TabSwitchedEvent` to update displayed hostname
+- The main view model subscribes to `TabSwitchedEvent` to know which page is on screen
 - Notification service subscribes to `ConnectionFailedEvent` to show a toast
 - Audit log subscribes to all connection events to record history
 - Future session health monitor publishes `SessionHealthUpdateEvent`
@@ -341,16 +341,17 @@ public interface IConnectionPipeline
 ```
 
 Default v1 stages (in order):
-1. **ResolveCredentialsStage** (Order: 100) — resolves credentials via inheritance chain. If connection CredentialMode is `Own`, look up connection-specific credentials. If `Inherit` (default), walk up the group tree: connection → parent group → grandparent → root. First group with stored credentials wins. If `Prompt` or nothing found, prompt the user. Resolved credentials are set on `ConnectionContext.ResolvedPassword`.
+1. **ResolveCredentialsStage** (Order: 100) — resolves credentials via inheritance chain. If connection CredentialMode is `Own`, look up connection-specific credentials. If `Inherit` (default), walk up the group tree: connection → parent group → grandparent → root. First group with stored credentials wins. If `Prompt` or nothing found, prompt the user; a login typed because none was found can be remembered once the server accepted it (`RememberLoginStage`). Resolved credentials are set on `ConnectionContext.ResolvedPassword`.
 2. **CreateHostStage** (Order: 200) — instantiate the correct `IProtocolHost` based on protocol type
-3. **ConnectStage** (Order: 300) — call `Host.ConnectAsync()`, handle errors
-4. **PublishConnectedStage** (Order: 400) — publish `ConnectionEstablishedEvent` to event bus
-5. **UpdateRecentsStage** (Order: 500) — record connection in recent history
-6. **AuditStage** (Order: 900) — log connection attempt to audit trail
+3. **ConnectStage** (Order: 300) — call `Host.ConnectAsync()`, publish `ConnectionEstablishedEvent` or `ConnectionFailedEvent`
+4. **UpdateRecentsStage** (Order: 400) — record connection in recent history
+5. **RememberLoginStage** (Order: 450) — save a password typed in the prompt, if asked to and if it is the one that signed the person in
+
+The audit log is not a stage: `AuditTrail` listens to the event bus.
 
 Future stages that slot in without touching existing code:
 - **HealthCheckStage** (Order: 150) — ping host before connecting, skip if unreachable
-- **SessionMonitorStage** (Order: 450) — start latency polling after connection
+- **SessionMonitorStage** (Order: 500) — start latency polling after connection
 - **SecureShareStage** — log shared connection access
 
 ### Connection Query Interface
@@ -497,23 +498,24 @@ The `auth.json` file stores only `{ "hash": "<PBKDF2 hash>", "salt": "<random sa
 ## UI Design
 
 ### Philosophy
-Compact chrome, maximum viewport. Modern and clean — not claustrophobic like Windows 11 Fluent defaults, not dated like mRemoteNG. Keyboard-first for power users, mouse-friendly for everyone else.
+The remote desktop gets the window; everything else gets out of its way. Calm rather than compact: one thing per row, enough space between rows, words instead of codes. Keyboard-first for power users, mouse-friendly for everyone else.
 
 ### Layout
-- **Title bar:** 32px. Custom via WindowChrome or WPF-UI's FluentWindow. Min/max/close buttons right-aligned. Snap layout support.
-- **Left icon rail:** 36px wide. Vertical icons: Connections, Search, Settings. Click toggles slide-out panel.
-- **Slide-out panel:** 240px wide. Connection tree, search, or settings. Pushes viewport — no overlay.
-- **Tab bar:** Single row, 30px tall. Connection name + close button. Active tab accent border. Middle-click to close. Scroll on overflow.
-- **Viewport:** Everything remaining. RDP control fills this. No WPF elements may overlap (airspace).
-- **Status bar:** 22px. Hostname, resolution, latency, connection quality indicator.
+The window has three layers, each a little lighter than the one below (`CardAndPanelStyles.xaml`): the window itself with the tabs and the list, the page, and cards on the page. The active tab has the colour of the page, so the two read as one. Sizes are in `SpacingResources.xaml`.
+
+- **Title bar:** 44px, `ui:TitleBar` in a FluentWindow. Holds the button that hides the list, the tabs, the update button and the window buttons.
+- **Tabs:** *Home* always comes first, then one tab per session, then *Settings* while it is open. A session's tab has a dot for its state, its name and a close button. Middle-click to close, drag to reorder, scrolls on overflow.
+- **Side panel:** 276px wide, resizable from 220px, always leaves 360px for the page. Search box, **+** button, the connection tree, and *Lock* and *Settings* at the bottom. A row shows a pencil and a "…" menu under the mouse. Pushes the viewport, no overlay.
+- **Pages:** *Home* has one box to connect (a name from the list, or any address) and the computers used last. *Settings* has a card per setting with a line of explanation. Pages lie over the viewport, so while one is shown no session may be: `ITabHostManager.ShowNone()`.
+- **Viewport:** everything remaining. The RDP control fills this. No WPF elements may overlap (airspace).
+- **Full screen (F11):** only a 38px strip with the tabs stays, always with an *Exit full screen* button, in case the remote session keeps F11 to itself.
+- There is no status bar. What a session is doing is on its tab: the dot, and hostname, state and resolution in the tooltip.
 
 ### Theme
-Use WPF-UI's dark theme as the base. Override with these accent tokens where needed:
+WPF-UI's dark theme is the base. All colours come from its tokens, plus these in `App.xaml`:
 ```
-Accent:      #007ACC
-AccentHover: #1A8AD4
-Error:       #F44747
-Success:     #89D185
+Accent:  #007ACC
+Success: #6CCB5F
 ```
 
 Light theme deferred to post-v1.
@@ -534,7 +536,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 - Storage: JSON at `%AppData%/Deskbridge/connections.json`
 - Credentials: `AdysTech.CredentialManager` with `DESKBRIDGE/CONN/<connectionId>` target for connections, `DESKBRIDGE/GROUP/<guid>` target for group-level credentials.
 - **Credential inheritance:** Credentials resolve recursively up the group tree. If a connection's CredentialMode is `Inherit` (the default), the ResolveCredentialsStage walks up: connection → parent group → grandparent group → root. First match wins. Connections with CredentialMode `Own` use their own stored credentials. CredentialMode `Prompt` always asks the user. Setting credentials on a folder applies to everything inside it unless overridden — this is the default enterprise workflow.
-- Connection tree: TreeView in slide-out panel. Context menu, drag-drop, F2 rename, search filter. Consumes `IConnectionQuery`. Groups show a key icon when they have credentials set.
+- Connection tree: TreeView in the side panel. Context menu, drag-drop, F2 to edit, search filter. A dot shows the state of an open connection. Consumes `IConnectionQuery`. Groups show a key icon when they have credentials set.
 - Connection editor: Modal dialog. Tabs: General, Credentials (with Inherit/Own/Prompt selector and "inherited from: [group name]" indicator), Display, Notes.
 - Group editor: Right-click group → Edit. Set group-level credentials (username, domain, password). Shows count of connections that will inherit.
 
@@ -543,7 +545,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 - Siting: add to container BEFORE setting properties
 - Password: via `IMsTscNonScriptable` cast from `GetOcx()`
 - Lifecycle: managed through `IConnectionPipeline` — never called directly from UI code
-- Reconnection: overlay "Connection lost — Reconnect / Close", exponential backoff (2s, 4s, 8s, max 30s)
+- Reconnection: an overlay per tab, exponential backoff (2s, 4s, 8s, 16s, then 30s, 20 attempts). No automatic attempts when they could only fail again (wrong password, locked account, signed in elsewhere): say why and wait
 - Strict disposal sequence on tab close
 - Publishes all lifecycle events to `IEventBus`
 
@@ -557,19 +559,19 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 ### Command Palette
 - Ctrl+Shift+P: floating search box, fuzzy match connections and commands
 - Consumes `IConnectionQuery.Search()` for connection matching
-- Commands: New Connection, Settings, Disconnect All, Quick Connect (type hostname, connect immediately)
+- Commands: New connection, Settings, Disconnect all, Quick connect (the home page), Import connections, Export JSON, Export CSV
 - Extensible: commands registered via a simple `ICommand` collection in DI
 
 ### Keyboard Shortcuts
 - Ctrl+N: New connection
-- Ctrl+T: Quick connect
-- Ctrl+W: Close tab
+- Ctrl+T: Home page, ready to type a computer
+- Ctrl+W: Close tab, or Settings when that is on screen
 - Ctrl+P: Quick switch (fuzzy search connections, jump to tab or connect)
 - F11: Fullscreen toggle
 - Escape: Exit fullscreen
 
 ### Notifications
-- Toast stack (bottom-right): connected, disconnected, reconnecting
+- One toast stack (bottom-right) for every message. Quiet about what the person can already see, such as the active tab connecting
 - No modals for non-critical events
 - Consumed via `INotificationService`
 - Auto-generated from event bus subscriptions (connection failures, updates)
@@ -579,8 +581,8 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 - Store in `%AppData%/Deskbridge/settings.json`
 
 ### Security & Logging
-- **App lock:** Master password required on app launch. Password hash (PBKDF2 with random salt) stored in `%AppData%/Deskbridge/auth.json`. On first run, prompt user to set a master password. The lock screen is a full-window overlay — no access to connections, credentials, or settings without the password. This does not encrypt individual credentials (they remain in Windows Credential Manager, protected by Windows login). It gates access to the Deskbridge UI itself.
-- **Session timeout:** After a configurable period of inactivity (default 15 minutes, configurable in settings), the app auto-locks and shows the master password prompt. RDP sessions remain connected behind the lock — only the Deskbridge UI is gated. Mouse movement and keyboard input within Deskbridge reset the timer. Timer is not reset by activity inside an RDP session (the RDP control consumes input directly).
+- **App lock:** Master password or PIN required on app launch, unless the user chose to go without. Password hash (PBKDF2 with random salt) stored in `%AppData%/Deskbridge/auth.json`. On first run, prompt user to set a master password. The lock screen is a full-window overlay — no access to connections, credentials, or settings without the password. This does not encrypt individual credentials (they remain in Windows Credential Manager, protected by Windows login). It gates access to the Deskbridge UI itself.
+- **Session timeout:** After a configurable period of inactivity (default 15 minutes, configurable in settings), the app auto-locks and shows the master password prompt. RDP sessions remain connected behind the lock — only the Deskbridge UI is gated. Mouse movement and keyboard input within Deskbridge reset the timer. Timer is not reset by activity inside an RDP session, unless the user turned on "Stay unlocked while I work in a session".
 - **Lock controls:** Ctrl+L to manually lock. Lock on Windows session lock (subscribe to `SystemEvents.SessionSwitch`). Option to lock on minimise.
 - Serilog rolling file: `%AppData%/Deskbridge/logs/`, 10MB cap, 5 files
 - Audit log: `%AppData%/Deskbridge/audit.jsonl`, append-only, monthly rotation
@@ -592,7 +594,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 
 ### Auto-Update (Velopack)
 - GitHub Releases via `GithubSource`
-- Silent check on startup, status bar notification, download/apply/restart
+- Silent check on startup, button in the title bar, download/apply/restart
 - Publishes `UpdateAvailableEvent` to event bus
 - Self-contained publish, SemVer2
 
@@ -616,7 +618,7 @@ During window drag or resize, the RDP ActiveX control flickers due to the WPF/Wi
 
 ### v1.1 — Quality of Life
 - Smart connect — type a hostname in command palette, connect immediately without saving. Offer to save afterwards.
-- Session health monitoring — latency polling, connection quality indicator in status bar and tab tooltip
+- Session health monitoring — latency polling, connection quality indicator in the tab tooltip
 - Quick switch (Ctrl+P) — fuzzy search across all connections, jump to existing tab or connect
 - Connection tagging and smart groups — auto-groups by domain/subnet, saved filter presets
 - Session snapshots — screenshot a session with hotkey, saved with timestamp and connection name

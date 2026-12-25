@@ -1,6 +1,7 @@
 namespace Deskbridge.Core.Models;
 
-public enum Protocol { Rdp, Ssh, Vnc }
+/// <summary>Only RDP can be opened. The others are what an import file can contain.</summary>
+public enum Protocol { Rdp, Ssh, Vnc, Other }
 public enum CredentialMode { Inherit, Own, Prompt }
 public enum DisconnectReason { UserInitiated, RemoteDisconnect, Error, AppShutdown }
 public enum ConnectionQuality { Excellent, Good, Fair, Poor, Unknown }

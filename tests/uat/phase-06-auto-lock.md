@@ -15,10 +15,10 @@ Documents the Pitfall 4 caveat (DispatcherTimer doesn't compensate for sleep).
 
 ## 1. Deskbridge-side input resets the timer (SEC-03 happy path)
 
-1. Unlock Deskbridge. Open the settings panel (cog icon in the left rail).
-2. Set **Auto-lock timeout** to **1 minute**. The `NumberBox` persists on LostFocus — click elsewhere to commit.
+1. Unlock Deskbridge. Open *Settings* at the bottom left.
+2. Set **Lock when idle** to **1 minute**. It is saved at once.
 3. **Verify persistence:** open `%AppData%/Deskbridge/settings.json`. The `security.autoLockTimeoutMinutes` field should be `1`.
-4. Click the Connections icon to close the Settings panel.
+4. Close the Settings tab.
 5. Move the mouse / type into a search field every 10 seconds for 90 seconds.
 6. **Expect:** Deskbridge does NOT lock. The timer resets on every Deskbridge-side input event.
 
@@ -50,9 +50,9 @@ This step validates the Pitfall 6 `FindAncestor<WindowsFormsHost>` filter in `Id
 
 ## 4. Lock-on-minimise (SEC-05 / D-19)
 
-1. Open the Settings panel. Enable **Lock on minimise** (toggle switch).
+1. Open Settings. Turn on **Lock when minimised**.
 2. Verify `%AppData%/Deskbridge/settings.json` has `security.lockOnMinimise: true`.
-3. Close the Settings panel.
+3. Close the Settings tab.
 4. Minimise the Deskbridge window (Win+Down or title-bar minimise).
 5. Restore the window.
 6. **Expect:**

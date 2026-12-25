@@ -31,7 +31,7 @@ public partial class PinInputControl : UserControl
 
     /// <summary>
     /// Identifies the <see cref="Pin"/> dependency property.
-    /// Two-way by default so LockOverlayDialog can bind to VM's Password / ConfirmPassword.
+    /// Two-way by default so the lock screen can bind to VM's Password / ConfirmPassword.
     /// </summary>
     public static readonly DependencyProperty PinProperty = DependencyProperty.Register(
         nameof(Pin),

@@ -224,18 +224,16 @@ public static class TreeViewDragDropBehavior
 
     private static double GetHeaderHeight(TreeViewItem item)
     {
-        // A TreeViewItem's visual tree is roughly: Grid > (ToggleButton, ContentPresenter, ItemsPresenter).
+        // The tree's own row template is a panel with the row's Border and then its children.
         // We want just the header row height so the "middle" band isn't stretched across
         // all expanded descendants. When we can't find it, fall back to a sensible min.
         if (VisualTreeHelper.GetChildrenCount(item) > 0
             && VisualTreeHelper.GetChild(item, 0) is FrameworkElement grid)
         {
-            // Header is typically the first row; its children occupy rowSpan 0.
-            // Simplest heuristic: use the content presenter's ActualHeight if present.
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(grid); i++)
             {
-                if (VisualTreeHelper.GetChild(grid, i) is ContentPresenter cp && cp.ActualHeight > 0)
-                    return cp.ActualHeight;
+                if (VisualTreeHelper.GetChild(grid, i) is Border row && row.ActualHeight > 0)
+                    return row.ActualHeight;
             }
         }
         // Fallback: capped to avoid misclassifying top/bottom thirds when the subtree

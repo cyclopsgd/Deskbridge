@@ -1,17 +1,16 @@
 using System.Collections.ObjectModel;
-using System.ComponentModel.DataAnnotations;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Models;
+using Deskbridge.Core.Services;
 
 namespace Deskbridge.ViewModels;
 
-public partial class GroupEditorViewModel : ObservableValidator
+public partial class GroupEditorViewModel : ObservableObject
 {
     private readonly IConnectionStore _connectionStore;
     private readonly ICredentialService _credentialService;
     private string _password = string.Empty;
-    private bool _hadCredentialsPreviously;
 
     public GroupEditorViewModel(
         IConnectionStore connectionStore,
@@ -24,7 +23,6 @@ public partial class GroupEditorViewModel : ObservableValidator
     // --- Properties ---
 
     [ObservableProperty]
-    [Required]
     public partial string Name { get; set; } = string.Empty;
 
     [ObservableProperty]
@@ -34,21 +32,52 @@ public partial class GroupEditorViewModel : ObservableValidator
     public partial ObservableCollection<GroupDisplayItem> AvailableParentGroups { get; set; } = [];
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowInheritanceCount))]
+    [NotifyPropertyChangedFor(nameof(LoginHint))]
     public partial string? CredentialUsername { get; set; }
 
     [ObservableProperty]
     public partial string? CredentialDomain { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LoginHint))]
     public partial int InheritanceCount { get; set; }
+
+    /// <summary>True when a password for this group is saved in Windows. It is never loaded here.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PasswordPlaceholder))]
+    [NotifyPropertyChangedFor(nameof(LoginHint))]
+    public partial bool HasStoredLogin { get; private set; }
+
+    public string PasswordPlaceholder => HasStoredLogin ? "Leave empty to keep the saved password" : "";
+
+    /// <summary>What saving does to the group's login, in words.</summary>
+    public string LoginHint
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(CredentialUsername))
+                return HasStoredLogin ? "The saved login is removed when you save." : "";
+            return InheritanceCount switch
+            {
+                0 => "",
+                1 => "1 connection uses this login.",
+                var n => $"{n} connections use this login.",
+            };
+        }
+    }
+
+    /// <summary>Why the last Save was refused.</summary>
+    [ObservableProperty]
+    public partial string? Error { get; set; }
+
+    /// <summary>True once the group itself is in the file, even if its login was refused.</summary>
+    public bool IsSaved { get; private set; }
 
     // --- State ---
 
     public bool IsNewGroup { get; set; }
-    public string DialogTitle => IsNewGroup ? "New Group" : "Edit Group";
+    public string DialogTitle => IsNewGroup ? "New group" : "Edit group";
     public Guid GroupId { get; set; }
-    public bool ShowInheritanceCount => !string.IsNullOrWhiteSpace(CredentialUsername);
 
     // --- Password handling (not stored in ViewModel per T-03-09) ---
 
@@ -59,14 +88,14 @@ public partial class GroupEditorViewModel : ObservableValidator
 
     // --- Validation ---
 
+    /// <summary>Fills <see cref="Error"/> with what is wrong. True when nothing is.</summary>
     public bool Validate()
     {
-        ValidateAllProperties();
-
-        if (string.IsNullOrWhiteSpace(Name))
-            return false;
-
-        return !HasErrors;
+        Error = string.IsNullOrWhiteSpace(Name) ? "Enter a name."
+            : string.IsNullOrWhiteSpace(CredentialUsername) && _password.Length > 0 ? "Enter the username that goes with the password."
+            : !string.IsNullOrWhiteSpace(CredentialUsername) && _password.Length == 0 && !HasStoredLogin ? "Enter the password too, or leave the username empty."
+            : null;
+        return Error is null;
     }
 
     // --- Initialize ---
@@ -86,7 +115,7 @@ public partial class GroupEditorViewModel : ObservableValidator
             {
                 CredentialUsername = cred.UserName;
                 CredentialDomain = cred.Domain;
-                _hadCredentialsPreviously = true;
+                HasStoredLogin = true;
             }
 
             // Compute inheritance count
@@ -103,38 +132,71 @@ public partial class GroupEditorViewModel : ObservableValidator
 
     // --- Save ---
 
-    public ConnectionGroup Save()
+    /// <summary>
+    /// Writes the group, then its login. Returns false with <see cref="Error"/> set when something
+    /// could not be saved; the dialog then stays open.
+    /// </summary>
+    public bool Save()
     {
-        var group = _connectionStore.GetGroupById(GroupId) ?? new ConnectionGroup { Id = GroupId };
+        if (!Validate()) return false;
 
-        group.Name = Name;
-        group.ParentGroupId = ParentGroupId;
-
-        // Handle credentials
-        if (!string.IsNullOrWhiteSpace(CredentialUsername))
+        var before = _connectionStore.GetGroupById(GroupId);
+        var group = new ConnectionGroup
         {
-            // Store credentials when username is provided
-            try
-            {
-                _credentialService.StoreForGroup(GroupId, CredentialUsername, CredentialDomain, _password);
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Error(ex, "Failed to store group credentials for group {GroupId}", GroupId);
-            }
+            Id = GroupId,
+            Name = Name.Trim(),
+            ParentGroupId = ParentGroupId,
+            SortOrder = before is not null && before.ParentGroupId == ParentGroupId
+                ? before.SortOrder
+                : ConnectionTree.SortOrderForNewItem(_connectionStore, ParentGroupId),
+        };
+
+        try
+        {
+            _connectionStore.SaveGroup(group);
         }
-        else if (_hadCredentialsPreviously)
+        catch (Exception ex)
         {
-            // Delete credentials when username cleared (was previously set)
+            Serilog.Log.Error(ex, "Group {GroupId} could not be saved", GroupId);
+            Error = "Not saved: the connections file could not be written.";
+            return false;
+        }
+        IsSaved = true;
+
+        try
+        {
+            SaveLogin();
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Failed to update the login of group {GroupId}", GroupId);
+            Error = "The group is saved, but Windows Credential Manager did not accept the login.";
+            return false;
+        }
+        finally
+        {
+            _password = string.Empty;
+        }
+        return true;
+    }
+
+    private void SaveLogin()
+    {
+        var saved = _credentialService.GetForGroup(GroupId);
+        if (string.IsNullOrWhiteSpace(CredentialUsername))
+        {
+            if (saved is null) return;
             _credentialService.DeleteForGroup(GroupId);
+            if (_credentialService.HasGroupCredentials(GroupId))
+                throw new InvalidOperationException("Windows Credential Manager did not delete the login.");
+            return;
         }
 
-        _connectionStore.SaveGroup(group);
-
-        // Clear password from memory after use
-        _password = string.Empty;
-
-        return group;
+        var (username, domain) = StoredLogin.Clean(CredentialUsername, CredentialDomain);
+        // The password box starts empty, so empty means "keep the one that is saved".
+        var password = _password.Length > 0 ? _password : saved?.Password ?? "";
+        if (saved is not null && saved.UserName == username && saved.Domain == (domain ?? "") && saved.Password == password) return;
+        _credentialService.StoreForGroup(GroupId, username!, domain, password);
     }
 
     // --- Private helpers ---
@@ -144,7 +206,7 @@ public partial class GroupEditorViewModel : ObservableValidator
         var groups = _connectionStore.GetGroups();
         var items = new ObservableCollection<GroupDisplayItem>
         {
-            new(null, "(Root)", 0)
+            new(null, "(No group)", 0)
         };
 
         // Collect this group's descendants to exclude (prevent self-parenting and circular chains)

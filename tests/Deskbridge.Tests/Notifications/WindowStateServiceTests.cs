@@ -58,28 +58,23 @@ public sealed class WindowStateServiceTests
     }
 
     // ------------------------------------------------------------------
-    // Test 3 — SaveAsync writes atomically (no .tmp remaining afterwards)
+    // Test 3 — a failed save leaves the settings as they were
     // ------------------------------------------------------------------
     [Fact]
-    public async Task SaveAsync_WritesAtomically_NoTmpFileRemaining()
+    public async Task SaveAsync_WhenTheNewFileCannotBeWritten_LeavesTheOldOneWhole()
     {
         using var scope = new TempDirScope();
         var path = Path.Combine(scope.Path, "settings.json");
         var svc = new WindowStateService(path);
-
-        var settings = new AppSettings(
-            new WindowStateRecord(10, 20, 800, 600, true, false, 260),
-            new SecuritySettingsRecord(30, true),
-            UpdateSettingsRecord.Default);
-
-        await svc.SaveAsync(settings, Ct);
-
-        File.Exists(path).Should().BeTrue("settings.json must exist after SaveAsync");
+        await svc.SaveAsync(new AppSettings { Security = new SecuritySettingsRecord(30, true) }, Ct);
         File.Exists(path + ".tmp").Should().BeFalse(".tmp must be moved, not left behind");
+        var before = await File.ReadAllBytesAsync(path, Ct);
+        Directory.CreateDirectory(path + ".tmp");  // in the way of the file it writes first
 
-        // And the file parses back.
-        var roundTrip = await svc.LoadAsync(Ct);
-        roundTrip.Should().Be(settings);
+        var act = () => svc.SaveAsync(new AppSettings { Security = new SecuritySettingsRecord(5, false) }, Ct);
+
+        await act.Should().ThrowAsync<Exception>();
+        (await File.ReadAllBytesAsync(path, Ct)).Should().Equal(before);
     }
 
     // ------------------------------------------------------------------

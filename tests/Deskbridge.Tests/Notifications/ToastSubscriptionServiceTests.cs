@@ -52,7 +52,7 @@ public sealed class ToastSubscriptionServiceTests
            .Do(ci => handlers[typeof(ConnectionImportedEvent)] = ci.ArgAt<Action<ConnectionImportedEvent>>(1));
 
         var stack = new ToastStackViewModel();
-        _ = new ToastSubscriptionService(bus, stack);
+        _ = new ToastSubscriptionService(bus, stack, Substitute.For<ITabHostManager>());
 
         return (stack, handlers);
     }
@@ -176,6 +176,33 @@ public sealed class ToastSubscriptionServiceTests
         });
     }
 
+    [Theory]
+    [InlineData("back")]
+    [InlineData("closed")]
+    [InlineData("gave up")]
+    [InlineData("on screen")]
+    public void TheReconnectingToast_GoesWhenTheReconnectingEnds(string how)
+    {
+        _ = _fixture;
+        StaRunner.Run(() =>
+        {
+            var bus = new Deskbridge.Core.Services.EventBus();
+            var stack = new ToastStackViewModel();
+            _ = new ToastSubscriptionService(bus, stack, Substitute.For<ITabHostManager>());
+            var connection = new ConnectionModel { Hostname = "srv04" };
+            bus.Publish(new ReconnectingEvent(connection, 1, TimeSpan.Zero));
+            bus.Publish(new ReconnectingEvent(connection, 2, TimeSpan.Zero));
+            stack.Items.Should().ContainSingle(t => t.Title == "Reconnecting");
+
+            if (how == "back") bus.Publish(new ConnectionEstablishedEvent(connection, Substitute.For<IProtocolHost>()));
+            else if (how == "closed") bus.Publish(new TabClosedEvent(connection.Id));
+            else if (how == "gave up") bus.Publish(new TabStateChangedEvent(connection.Id, TabState.Error));
+            else bus.Publish(new TabSwitchedEvent(null, connection.Id));
+
+            stack.Items.Should().NotContain(t => t.Title == "Reconnecting");
+        });
+    }
+
     // ------------------------------------------------------------------
     // Test 6 — ConnectionFailedEvent → Danger sticky "Connection failed"
     // ------------------------------------------------------------------
@@ -238,7 +265,7 @@ public sealed class ToastSubscriptionServiceTests
             stack.Items.Count.Should().Be(1);
             var t = stack.Items[0];
             t.Title.Should().Be("Import complete");
-            t.Message.Should().Be("Imported 17 connection(s) from mRemoteNG.");
+            t.Message.Should().Be("Imported 17 connections from mRemoteNG.");
             t.Duration.Should().Be(TimeSpan.FromSeconds(3));
         });
     }
@@ -283,7 +310,7 @@ public sealed class ToastSubscriptionServiceTests
         {
             var bus = Substitute.For<IEventBus>();
             var stack = new ToastStackViewModel();
-            _ = new ToastSubscriptionService(bus, stack);
+            _ = new ToastSubscriptionService(bus, stack, Substitute.For<ITabHostManager>());
 
             bus.Received(1).Subscribe<ConnectionEstablishedEvent>(Arg.Any<object>(), Arg.Any<Action<ConnectionEstablishedEvent>>());
             bus.Received(1).Subscribe<ConnectionClosedEvent>(Arg.Any<object>(), Arg.Any<Action<ConnectionClosedEvent>>());

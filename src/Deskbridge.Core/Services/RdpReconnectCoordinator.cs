@@ -70,17 +70,19 @@ public sealed class RdpReconnectCoordinator
     /// number and the delay about to elapse. The overlay ViewModel consumes this to
     /// update "Reconnecting... attempt N" text.</param>
     /// <param name="ct">Cancellation token wired to the overlay's Cancel button.</param>
+    /// <param name="firstAttempt">Higher than 1 to go on after earlier attempts.</param>
     public async Task<bool> RunAsync(
         ConnectionModel connection,
         Func<ConnectionModel, Task<bool>> reconnect,
         Func<int, TimeSpan, Task> notifyAttempt,
-        CancellationToken ct)
+        CancellationToken ct,
+        int firstAttempt = 1)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(reconnect);
         ArgumentNullException.ThrowIfNull(notifyAttempt);
 
-        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+        for (int attempt = firstAttempt; attempt <= MaxAttempts; attempt++)
         {
             var delay = attempt - 1 < BackoffSchedule.Length
                 ? BackoffSchedule[attempt - 1]

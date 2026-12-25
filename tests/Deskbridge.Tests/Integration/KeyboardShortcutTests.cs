@@ -30,7 +30,9 @@ public sealed class KeyboardShortcutTests
 {
     // ----------------------------------------------------------------- helpers
 
-    private static MainWindowViewModel BuildVm(
+    private readonly Deskbridge.Services.IDialogCoordinator _dialogs = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
+
+    private MainWindowViewModel BuildVm(
         out ITabHostManager tabHostManager,
         out IEventBus bus,
         out IConnectionStore store,
@@ -41,9 +43,11 @@ public sealed class KeyboardShortcutTests
         var connectionStore = Substitute.For<IConnectionStore>();
         var connectionQuery = Substitute.For<IConnectionQuery>();
         var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<IContentDialogService>();
+        var contentDialogService = _dialogs;
         var snackbarService = Substitute.For<ISnackbarService>();
         var serviceProvider = Substitute.For<IServiceProvider>();
+        serviceProvider.GetService(typeof(ConnectionEditorViewModel))
+            .Returns(new ConnectionEditorViewModel(connectionStore, credentialService));
         bus = new EventBus();  // real bus so we can assert Publish-end-to-end
         tabHostManager = Substitute.For<ITabHostManager>();
         store = connectionStore;
@@ -51,7 +55,7 @@ public sealed class KeyboardShortcutTests
         var tree = new ConnectionTreeViewModel(
             connectionStore, connectionQuery, credentialService,
             contentDialogService, snackbarService, serviceProvider, bus, tabHostManager,
-            new AirspaceSwapper(), new FakeDebouncer(),
+            new FakeDebouncer(),
             Substitute.For<IWindowStateService>());
 
         var ids = Enumerable.Range(0, initialTabs).Select(_ => Guid.NewGuid()).ToArray();
@@ -305,15 +309,14 @@ public sealed class KeyboardShortcutTests
     }
 
     [Fact]
-    public void CtrlW_IsNotHandledByRouter_StaysWithXamlKeyBinding()
+    public void CtrlW_ClosesTheActiveTab()
     {
-        // Ctrl+W is owned by the XAML <KeyBinding> at FluentWindow level — the router
-        // must NOT consume it, or we'd double-fire the close.
-        var vm = BuildVm(out _, out _, out _, initialTabs: 2, active: 0);
+        // In the router rather than a KeyBinding, which a text field in the window can swallow.
+        var vm = BuildVm(out var tabs, out _, out _, initialTabs: 2, active: 1);
 
-        var handled = KeyboardShortcutRouter.TryRoute(vm, Key.W, ModifierKeys.Control);
+        KeyboardShortcutRouter.TryRoute(vm, Key.W, ModifierKeys.Control).Should().BeTrue();
 
-        handled.Should().BeFalse("Ctrl+W stays with MainWindow.xaml line 15 KeyBinding");
+        tabs.Received(1).CloseTabAsync(vm.Tabs[1].ConnectionId);
     }
 
     // ----------------------------------------------------------- Phase 6 Plan 06-03
@@ -333,33 +336,52 @@ public sealed class KeyboardShortcutTests
     }
 
     [Fact]
-    public void CtrlN_IsHandled_InvokesNewConnectionCommand_OnConnectionTree()
+    public void CtrlN_OpensTheEditor()
     {
-        // CMD-04: Ctrl+N delegates to ConnectionTreeViewModel.NewConnectionCommand
-        // (same command the palette's New Connection entry calls).
-        // NewConnectionCommand is a [RelayCommand]-generated AsyncRelayCommand; we
-        // can't spy directly without reflection, so we assert the router returns true
-        // and the underlying ConnectionTree property is untouched / not null (the
-        // command is resolvable for execution).
+        // CMD-04. Which dialog it is gets checked in the UI tests, in the real window.
         var vm = BuildVm(out _, out _, out _, initialTabs: 0);
 
-        var handled = KeyboardShortcutRouter.TryRoute(vm, Key.N, ModifierKeys.Control);
+        KeyboardShortcutRouter.TryRoute(vm, Key.N, ModifierKeys.Control).Should().BeTrue();
 
-        handled.Should().BeTrue();
-        vm.ConnectionTree.Should().NotBeNull();
-        vm.ConnectionTree.NewConnectionCommand.Should().NotBeNull();
+        _dialogs.ReceivedWithAnyArgs(1).TryShowAsync(default!);
     }
 
     [Fact]
-    public void CtrlT_NoShift_IsHandled_InvokesQuickConnect()
+    public void CtrlT_ShowsTheHomePage_ReadyToType()
     {
-        // CMD-04: plain Ctrl+T (no Shift) is Quick Connect. Ctrl+Shift+T remains
-        // Phase 5's ReopenLastClosed — verified by the existing test above.
         var vm = BuildVm(out _, out _, out _, initialTabs: 0);
+        vm.ShowSettingsCommand.Execute(null);
+        var asked = 0;
+        vm.HomeBoxRequested += (_, _) => asked++;
 
-        var handled = KeyboardShortcutRouter.TryRoute(vm, Key.T, ModifierKeys.Control);
+        KeyboardShortcutRouter.TryRoute(vm, Key.T, ModifierKeys.Control).Should().BeTrue();
 
-        handled.Should().BeTrue();
+        (vm.IsHomeShown, asked).Should().Be((true, 1));
+    }
+
+    [Theory]
+    [InlineData(Key.W)]
+    [InlineData(Key.F4)]
+    public void CtrlW_OnTheSettingsPage_ClosesIt_AndNoSession(Key key)
+    {
+        var vm = BuildVm(out var tabs, out _, out _, initialTabs: 2);
+        vm.ShowSettingsCommand.Execute(null);
+
+        KeyboardShortcutRouter.TryRoute(vm, key, ModifierKeys.Control).Should().BeTrue();
+
+        vm.IsSettingsOpen.Should().BeFalse();
+        tabs.DidNotReceiveWithAnyArgs().CloseTabAsync(default);
+    }
+
+    [Fact]
+    public void CtrlW_OnTheHomePage_ClosesNothing()
+    {
+        var vm = BuildVm(out var tabs, out _, out _, initialTabs: 0);
+
+        KeyboardShortcutRouter.TryRoute(vm, Key.W, ModifierKeys.Control).Should().BeTrue("a session must not get the key");
+
+        tabs.DidNotReceiveWithAnyArgs().CloseTabAsync(default);
+        vm.IsHomeShown.Should().BeTrue();
     }
 
     [Fact]

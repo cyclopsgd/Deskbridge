@@ -45,6 +45,10 @@ public partial class CommandPaletteViewModel : ObservableObject
     [ObservableProperty]
     public partial CommandPaletteRowViewModel? SelectedItem { get; set; }
 
+    /// <summary>True when nothing fits what was typed.</summary>
+    [ObservableProperty]
+    public partial bool HasNoMatches { get; private set; }
+
     /// <summary>
     /// Unified row collection. Cleared and rebuilt on every <see cref="SearchText"/>
     /// change. Ordered by the VM's ranked-merge (empty state: recents then commands).
@@ -91,12 +95,13 @@ public partial class CommandPaletteViewModel : ObservableObject
                 }
             }
 
-            // Merge: Score desc → commands before connections on ties → alphabetical Title.
-            // The IsCommand tiebreaker is explicit per RESEARCH Pattern 2.2 — when a command
-            // and a connection score the same, the user almost always wants the command.
+            // Best score first. On a tie the title with the closest word wins: "connect" means
+            // Quick Connect, not Disconnect All. Then commands before connections,
+            // because with equal scores the person almost always wants the command.
             var merged = commandRows
                 .Concat(connectionRows)
                 .OrderByDescending(r => r.Score)
+                .ThenBy(r => DistanceToWord(r.Title, q))
                 .ThenBy(r => r.IsCommand ? 0 : 1)
                 .ThenBy(r => r.Title, StringComparer.OrdinalIgnoreCase);
 
@@ -109,12 +114,42 @@ public partial class CommandPaletteViewModel : ObservableObject
         // UX: ListBox selection always anchored to the top of the refreshed list so
         // Enter executes the best match (D-02).
         SelectedItem = Items.FirstOrDefault();
+        HasNoMatches = Items.Count == 0;
     }
 
-    [RelayCommand]
-    public async Task ExecuteSelectedAsync()
+    /// <summary>0 when the title has the query as a word, 1 when a word starts with it, 2 otherwise.</summary>
+    private static int DistanceToWord(string title, string query)
     {
-        if (SelectedItem is null) return;
-        await SelectedItem.ExecuteAsync();
+        var best = 2;
+        for (var i = title.IndexOf(query, StringComparison.OrdinalIgnoreCase); i >= 0;
+             i = title.IndexOf(query, i + 1, StringComparison.OrdinalIgnoreCase))
+        {
+            if (i > 0 && char.IsLetterOrDigit(title[i - 1])) continue;
+            var end = i + query.Length;
+            if (end == title.Length || !char.IsLetterOrDigit(title[end])) return 0;
+            best = 1;
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// The row that was chosen, by Enter or a click. The window runs it after the palette has
+    /// closed, so that a command can show a dialog of its own.
+    /// </summary>
+    public CommandPaletteRowViewModel? Picked { get; private set; }
+
+    /// <summary>Chooses the selected row. False when there is none.</summary>
+    public bool Pick()
+    {
+        Picked = SelectedItem;
+        return Picked is not null;
+    }
+
+    /// <summary>Moves the selection with the arrow keys. Stops at both ends.</summary>
+    public void MoveSelection(int by)
+    {
+        if (Items.Count == 0) return;
+        var from = SelectedItem is null ? -1 : Items.IndexOf(SelectedItem);
+        SelectedItem = Items[Math.Clamp(from + by, 0, Items.Count - 1)];
     }
 }

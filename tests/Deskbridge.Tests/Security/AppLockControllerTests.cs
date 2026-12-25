@@ -1,267 +1,200 @@
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Forms.Integration;
 using Deskbridge.Core.Events;
 using Deskbridge.Core.Interfaces;
 using Deskbridge.Core.Models;
+using Deskbridge.Core.Services;
+using Deskbridge.Core.Settings;
 using Deskbridge.Services;
-using Deskbridge.Tests.Fixtures;
+using Deskbridge.ViewModels;
 
 namespace Deskbridge.Tests.Security;
 
 /// <summary>
-/// Phase 6 Plan 06-04 (SEC-02 / SEC-04 / Pitfall 5 Option A) behavioural tests
-/// for <see cref="AppLockController"/>. All tests run on STA threads because
-/// <see cref="Grid"/>, <see cref="UIElement"/>, <see cref="WindowsFormsHost"/>
-/// all require a pumped WPF dispatcher + STA apartment.
-///
-/// <para>Tests that would require a real <see cref="Wpf.Ui.Controls.ContentDialog"/>
-/// to render (e.g. the ShowAsync path) are covered by the UAT files, not unit tests.</para>
+/// Phase 6 Plan 06-04 (SEC-02 / SEC-04): how the app locks and unlocks. The cover itself is a fake
+/// here; <c>LockScreenTests</c> checks that the real one hides sessions and blocks input.
 /// </summary>
-[Collection("RDP-STA")]
 public sealed class AppLockControllerTests
 {
-    private readonly StaCollectionFixture _fixture;
-    public AppLockControllerTests(StaCollectionFixture fixture) => _fixture = fixture;
+    private readonly AppLockState _state = new();
+    private readonly EventBus _bus = new();
+    private readonly IAuditLogger _audit = Substitute.For<IAuditLogger>();
+    private readonly IMasterPasswordService _password = Substitute.For<IMasterPasswordService>();
+    private readonly FakeScreen _screen = new();
 
-    // --------------------------------------------------------------------
-    // Test 1 — LockAsync: flips IAppLockState, publishes AppLockedEvent,
-    //          collapses every HostContainer child, writes audit record.
-    // --------------------------------------------------------------------
+    public AppLockControllerTests() => _password.IsMasterPasswordSet().Returns(true);
+
+    private sealed class FakeScreen : ILockScreen
+    {
+        public LockOverlayViewModel? Shown { get; private set; }
+        public int ShowCount { get; private set; }
+        public bool IsShowing => Shown is not null;
+        public void Show(LockOverlayViewModel viewModel) { Shown = viewModel; ShowCount++; }
+        public void Hide() => Shown = null;
+    }
+
+    private AppLockController Build(bool requirePassword = true) =>
+        new(_state, _bus, _audit, () => new LockOverlayViewModel(_password), _screen, requirePassword);
+
+    private IEnumerable<string> Audited() => _audit.ReceivedCalls()
+        .Select(c => (AuditRecord)c.GetArguments()[0]!)
+        .Select(r => $"{r.Type} {r.ErrorCode}".Trim());
+
     [Fact]
-    public async Task LockAsync_FlipsState_CollapsesAllChildren_WritesAudit()
+    public async Task Lock_CoversTheWindow_MarksTheAppLocked_AndLogsWhy()
     {
-        _ = _fixture;
-        await StaRunnerAsync(async () =>
-        {
-            var harness = BuildHarness(out var deps);
+        await Build().LockAsync(LockReason.Manual);
 
-            // Populate HostContainer with 2 children: one Visible, one Collapsed.
-            var visibleHost = new WindowsFormsHost { Visibility = Visibility.Visible };
-            var collapsedHost = new WindowsFormsHost { Visibility = Visibility.Collapsed };
-            harness.Grid.Children.Add(visibleHost);
-            harness.Grid.Children.Add(collapsedHost);
-
-            // Pre-lock state
-            deps.LockState.IsLocked.Should().BeFalse();
-
-            // Act — but DO NOT await the dialog ShowAsync (it requires a real dialog host).
-            // Instead, call the internal-scope state-flip logic via the Controller's public
-            // LockAsync. The ShowLockOverlayAsync try/catch swallows the host failure, so
-            // the state-flip + audit DO complete synchronously before ShowAsync runs.
-            await harness.Controller.LockAsync(LockReason.Manual);
-
-            deps.LockState.IsLocked.Should().BeTrue();
-            visibleHost.Visibility.Should().Be(Visibility.Collapsed,
-                "Pitfall 5 Option A: lock must collapse every WFH child regardless of prior state");
-            collapsedHost.Visibility.Should().Be(Visibility.Collapsed);
-
-            await deps.Audit.Received(1).LogAsync(
-                Arg.Is<AuditRecord>(r =>
-                    r.Type == AuditAction.AppLocked.ToString() &&
-                    r.ErrorCode == LockReason.Manual.ToString()),
-                Arg.Any<CancellationToken>());
-        });
+        _state.IsLocked.Should().BeTrue();
+        _screen.IsShowing.Should().BeTrue();
+        Audited().Should().Equal("AppLocked Manual");
     }
 
-    // --------------------------------------------------------------------
-    // Test 2 — UnlockAsync restores per-child Visibility (NOT all-visible).
-    // --------------------------------------------------------------------
     [Fact]
-    public async Task UnlockAsync_RestoresPerChildVisibility_NotAllVisible()
+    public void Lock_IsInForceBeforeAnythingIsAwaited()
     {
-        _ = _fixture;
-        await StaRunnerAsync(async () =>
-        {
-            var harness = BuildHarness(out var deps);
+        // A log that never finishes writing must not leave a gap to click or type through.
+        _audit.LogAsync(default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(new TaskCompletionSource().Task);
 
-            var visibleHost = new WindowsFormsHost { Visibility = Visibility.Visible };
-            var collapsedHost = new WindowsFormsHost { Visibility = Visibility.Collapsed };
-            harness.Grid.Children.Add(visibleHost);
-            harness.Grid.Children.Add(collapsedHost);
+        _ = Build().LockAsync(LockReason.Manual);
 
-            await harness.Controller.LockAsync(LockReason.Manual);
-            await harness.Controller.UnlockAsync();
-
-            visibleHost.Visibility.Should().Be(Visibility.Visible, "prior-Visible restored");
-            collapsedHost.Visibility.Should().Be(Visibility.Collapsed,
-                "prior-Collapsed restored to Collapsed — NOT flipped to Visible");
-            deps.LockState.IsLocked.Should().BeFalse();
-
-            await deps.Audit.Received(1).LogAsync(
-                Arg.Is<AuditRecord>(r => r.Type == AuditAction.AppUnlocked.ToString()),
-                Arg.Any<CancellationToken>());
-        });
+        _state.IsLocked.Should().BeTrue();
+        _screen.IsShowing.Should().BeTrue();
     }
 
-    // --------------------------------------------------------------------
-    // Test 3 — D-18 idempotency: LockAsync called twice only produces one audit.
-    // --------------------------------------------------------------------
     [Fact]
-    public async Task LockAsync_Idempotent_WhenAlreadyLocked_WritesOnlyOneAudit()
+    public void AnyLockedEvent_LocksTheApp()
     {
-        _ = _fixture;
-        await StaRunnerAsync(async () =>
-        {
-            var harness = BuildHarness(out var deps);
-            harness.Grid.Children.Add(new WindowsFormsHost());
+        _ = Build();
 
-            await harness.Controller.LockAsync(LockReason.Manual);
-            await harness.Controller.LockAsync(LockReason.Timeout);
+        _bus.Publish(new AppLockedEvent(LockReason.Timeout));
 
-            await deps.Audit.Received(1).LogAsync(
-                Arg.Is<AuditRecord>(r => r.Type == AuditAction.AppLocked.ToString()),
-                Arg.Any<CancellationToken>());
-        });
+        _state.IsLocked.Should().BeTrue();
+        _screen.IsShowing.Should().BeTrue();
     }
 
-    // --------------------------------------------------------------------
-    // Test 4 — UnlockAsync is a no-op when already unlocked.
-    // --------------------------------------------------------------------
     [Fact]
-    public async Task UnlockAsync_Idempotent_WhenAlreadyUnlocked_DoesNothing()
+    public async Task SecondLock_KeepsTheScreenAndLogsNothingMore()
     {
-        _ = _fixture;
-        await StaRunnerAsync(async () =>
-        {
-            var harness = BuildHarness(out var deps);
+        var sut = Build();
+        await sut.LockAsync(LockReason.Manual);
+        var first = _screen.Shown;
 
-            await harness.Controller.UnlockAsync();
+        await sut.LockAsync(LockReason.Timeout);
 
-            deps.LockState.IsLocked.Should().BeFalse();
-            await deps.Audit.DidNotReceiveWithAnyArgs().LogAsync(default!, default);
-        });
+        _screen.Shown.Should().BeSameAs(first, "what was typed so far must survive");
+        Audited().Should().Equal("AppLocked Manual");
     }
 
-    // --------------------------------------------------------------------
-    // Test 5 — Bus subscription routes AppLockedEvent through LockAsync.
-    //          IdleLockService + SessionLockService both publish that event;
-    //          this test confirms the controller subscribes in its ctor.
-    // --------------------------------------------------------------------
     [Fact]
-    public async Task Constructor_SubscribesToAppLockedEvent_ViaEventBus()
+    public async Task LockWhileLockedButUncovered_PutsTheCoverBack()
     {
-        _ = _fixture;
-        await StaRunnerAsync(async () =>
-        {
-            var harness = BuildHarness(out var deps);
-            harness.Grid.Children.Add(new WindowsFormsHost());
+        var sut = Build();
+        await sut.LockAsync(LockReason.Manual);
+        _screen.Hide();
 
-            // Publish on the bus — the controller ctor subscribed to AppLockedEvent.
-            deps.Bus.Publish(new AppLockedEvent(LockReason.Timeout));
+        await sut.LockAsync(LockReason.SessionSwitch);
 
-            // The handler kicks off LockAsync asynchronously (via _ = LockAsync).
-            // Pump the dispatcher to let the continuation run.
-            PumpDispatcher();
-
-            // Wait up to 500ms for the state flip — the ShowAsync path yields
-            // internally before returning, and the state flip happens BEFORE
-            // the yield, but to be safe we let the whole method complete.
-            for (int i = 0; i < 20 && !deps.LockState.IsLocked; i++)
-            {
-                await Task.Delay(25);
-                PumpDispatcher();
-            }
-
-            deps.LockState.IsLocked.Should().BeTrue("the controller subscribes to the bus in its ctor");
-        });
+        _screen.IsShowing.Should().BeTrue("locked without a cover is the bypass this guards against");
     }
 
-    // --------------------------------------------------------------------
-    // Test 6 — Source-grep for Pitfall 5 Option A mitigation + bus subscription.
-    // --------------------------------------------------------------------
     [Fact]
-    public void AppLockController_Source_ContainsPitfall5Mitigation()
+    public async Task RightPassword_Unlocks_AndTellsTheRestOfTheApp()
     {
-        var solutionRoot = FindSolutionRoot(AppContext.BaseDirectory);
-        var svcCs = System.IO.File.ReadAllText(System.IO.Path.Combine(solutionRoot,
-            "src", "Deskbridge", "Services", "AppLockController.cs"));
+        _password.VerifyMasterPassword("correct horse").Returns(true);
+        var unlocked = 0;
+        _bus.Subscribe<AppUnlockedEvent>(this, _ => unlocked++);
+        await Build().LockAsync(LockReason.Manual);
 
-        svcCs.Should().Contain("_preLockVisibility",
-            "Pitfall 5 Option A: snapshot every child's Visibility into a dict");
-        svcCs.Should().Contain("Visibility.Collapsed",
-            "Pitfall 5 Option A: collapse every WFH child before showing the overlay");
-        svcCs.Should().Contain("_bus.Subscribe<AppLockedEvent>",
-            "Bus fan-in: IdleLockService + SessionLockService both publish AppLockedEvent");
+        _screen.Shown!.Password = "correct horse";
+        _screen.Shown.UnlockCommand.Execute(null);
+
+        _state.IsLocked.Should().BeFalse();
+        _screen.IsShowing.Should().BeFalse();
+        unlocked.Should().Be(1);
+        Audited().Should().Equal("AppLocked Manual", "AppUnlocked");
     }
 
-    // --------------------------------------------------------------------
-    // helpers
-    // --------------------------------------------------------------------
-
-    private sealed class TestHostContainerProvider(Grid grid) : IHostContainerProvider
+    [Fact]
+    public async Task WrongPassword_StaysLocked()
     {
-        public System.Windows.Controls.Panel HostContainer { get; } = grid;
+        await Build().LockAsync(LockReason.Manual);
+
+        _screen.Shown!.Password = "wrong";
+        _screen.Shown.UnlockCommand.Execute(null);
+
+        _state.IsLocked.Should().BeTrue();
+        _screen.IsShowing.Should().BeTrue();
     }
 
-    private sealed record Harness(Grid Grid, AppLockController Controller);
-
-    private sealed class Deps
+    [Fact]
+    public async Task Unlock_WhenNotLocked_LogsNothing()
     {
-        public required IAppLockState LockState;
-        public required IEventBus Bus;
-        public required Wpf.Ui.IContentDialogService DialogService;
-        public required IAuditLogger Audit;
-        public required IMasterPasswordService MasterPassword;
+        await Build().UnlockAsync();
+
+        _state.IsLocked.Should().BeFalse();
+        Audited().Should().BeEmpty();
     }
 
-    private static Harness BuildHarness(out Deps deps)
+    [Fact]
+    public async Task WithoutAPassword_NothingLocks()
     {
-        var grid = new Grid();
+        var sut = Build(requirePassword: false);
 
-        // Real IAppLockState — the controller reads IsLocked for idempotency.
-        var lockState = new Deskbridge.Core.Services.AppLockState();
+        await sut.LockAsync(LockReason.Manual);
+        await sut.EnsureLockedOnStartupAsync();
 
-        // Real EventBus — the bus subscription in the ctor must actually deliver.
-        var bus = new Deskbridge.Core.Services.EventBus();
-
-        var dialogSvc = Substitute.For<Wpf.Ui.IContentDialogService>();
-        var audit = Substitute.For<IAuditLogger>();
-        var masterPw = Substitute.For<IMasterPasswordService>();
-        masterPw.IsMasterPasswordSet().Returns(true);  // unlock-mode dialog
-
-        deps = new Deps
-        {
-            LockState = lockState,
-            Bus = bus,
-            DialogService = dialogSvc,
-            Audit = audit,
-            MasterPassword = masterPw,
-        };
-
-        // Factory returns a null dialog — ShowAsync path will fail inside
-        // ShowLockOverlayAsync, which is wrapped in try/catch + Log.Error so the
-        // state-flip and audit paths complete before the dialog logic runs.
-        Func<Deskbridge.Dialogs.LockOverlayDialog> dialogFactory = () =>
-            throw new InvalidOperationException("test harness — dialog show path not exercised");
-
-        var provider = new TestHostContainerProvider(grid);
-        var controller = new AppLockController(
-            lockState, bus, dialogSvc, audit, dialogFactory, provider, masterPw);
-
-        return new Harness(grid, controller);
+        _state.IsLocked.Should().BeFalse("nobody could unlock it");
+        _screen.IsShowing.Should().BeFalse();
     }
 
-    private static async Task StaRunnerAsync(Func<Task> body)
+    [Fact]
+    public async Task PasswordSwitchedOnInSettings_LocksWithoutARestart()
     {
-        StaRunner.RunAsync(body);
-        await Task.CompletedTask;
+        var sut = Build(requirePassword: false);
+
+        _bus.Publish(new SecuritySettingsChangedEvent(SecuritySettingsRecord.Default with { RequireMasterPassword = true }));
+        await sut.LockAsync(LockReason.Manual);
+
+        _state.IsLocked.Should().BeTrue();
     }
 
-    private static void PumpDispatcher()
+    [Fact]
+    public async Task FirstRun_CanContinueWithoutAPassword()
     {
-        var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
-        dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        _password.IsMasterPasswordSet().Returns(false);
+        var declined = 0;
+        _bus.Subscribe<PasswordDeclinedEvent>(this, _ => declined++);
+        var sut = Build();
+        await sut.EnsureLockedOnStartupAsync();
+        _screen.Shown!.IsFirstRun.Should().BeTrue();
+
+        _screen.Shown.ContinueWithoutPasswordCommand.Execute(null);
+
+        _state.IsLocked.Should().BeFalse();
+        _screen.IsShowing.Should().BeFalse();
+        sut.RequireMasterPassword.Should().BeFalse();
+        declined.Should().Be(1, "Settings has to save the choice");
     }
 
-    private static string FindSolutionRoot(string startPath)
+    [Fact]
+    public async Task ContinueWithoutAPassword_IsNoWayPastAnExistingPassword()
     {
-        var dir = new System.IO.DirectoryInfo(startPath);
-        while (dir is not null)
-        {
-            if (dir.GetFiles("Deskbridge.sln").Length > 0) return dir.FullName;
-            dir = dir.Parent;
-        }
-        throw new InvalidOperationException($"Could not locate Deskbridge.sln from {startPath}");
+        await Build().LockAsync(LockReason.Manual);
+
+        _screen.Shown!.ContinueWithoutPasswordCommand.Execute(null);
+
+        _state.IsLocked.Should().BeTrue();
+        _screen.IsShowing.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task FullDisk_DoesNotStopLockingOrUnlocking()
+    {
+        _audit.LogAsync(default!, TestContext.Current.CancellationToken).ReturnsForAnyArgs(Task.FromException(new System.IO.IOException("disk full")));
+        var sut = Build();
+
+        await sut.LockAsync(LockReason.Manual);
+        _state.IsLocked.Should().BeTrue();
+        await sut.UnlockAsync();
+        _state.IsLocked.Should().BeFalse();
     }
 }

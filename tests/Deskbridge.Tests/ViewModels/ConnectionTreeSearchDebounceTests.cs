@@ -28,7 +28,7 @@ public class ConnectionTreeSearchDebounceTests
         var connectionStore = Substitute.For<IConnectionStore>();
         var connectionQuery = Substitute.For<IConnectionQuery>();
         var credentialService = Substitute.For<ICredentialService>();
-        var contentDialogService = Substitute.For<IContentDialogService>();
+        var contentDialogService = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
         var snackbarService = Substitute.For<ISnackbarService>();
         var serviceProvider = Substitute.For<IServiceProvider>();
         var bus = new EventBus();
@@ -38,7 +38,7 @@ public class ConnectionTreeSearchDebounceTests
         _sut = new ConnectionTreeViewModel(
             connectionStore, connectionQuery, credentialService,
             contentDialogService, snackbarService, serviceProvider,
-            bus, tabHostManager, new AirspaceSwapper(), _debouncer,
+            bus, tabHostManager, _debouncer,
             Substitute.For<IWindowStateService>());
     }
 

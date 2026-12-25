@@ -13,11 +13,12 @@
                 <ResourceDictionary Source="Resources/SpacingResources.xaml" />
                 <ResourceDictionary Source="Resources/TypographyStyles.xaml" />
                 <ResourceDictionary Source="Resources/CardAndPanelStyles.xaml" />
+                <ResourceDictionary Source="Resources/ControlStyles.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
             <!-- Custom semantic brushes (per SHEL-08) -->
             <SolidColorBrush x:Key="DeskbridgeErrorBrush" Color="#F44747" />
-            <SolidColorBrush x:Key="DeskbridgeSuccessBrush" Color="#89D185" />
+            <SolidColorBrush x:Key="DeskbridgeSuccessBrush" Color="#6CCB5F" />
 
             <!-- Phase 3 additions -->
             <SolidColorBrush x:Key="DeskbridgeWarningBrush" Color="#FFCC02" />
@@ -25,10 +26,7 @@
             <!-- Standard converters -->
             <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
             <converters:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVisibility" />
-            <converters:TreeViewItemIndentConverter x:Key="TreeViewItemIndent" IndentSize="19" />
-            <converters:DepthToGuideLinesConverter x:Key="DepthToGuideLines" IndentSize="19" />
-            <converters:BoolToChevronConverter x:Key="BoolToChevron" />
-            <converters:EnumToVisibilityConverter x:Key="EnumToVisibility" />
+            <converters:TreeViewItemIndentConverter x:Key="TreeViewItemIndent" IndentSize="20" />
             <converters:NullToCollapsedConverter x:Key="NullToCollapsed" />
             <converters:NullToBoolConverter x:Key="NullToBool" />
 

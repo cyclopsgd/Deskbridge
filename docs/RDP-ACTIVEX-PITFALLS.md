@@ -265,6 +265,8 @@ private void SetPassword(AxMsRdpClient9NotSafeForScripting rdp, string password)
 
 **Key constraints on `ClearTextPassword`:** The property is **write-only** (cannot be read back), can only be set when `Connected == 0`, and returns `E_FAIL` if set while connected. The password is transmitted over the encrypted RDP channel. If authentication fails despite a correct password, check whether `EnableCredSspSupport` (NLA) is properly configured on `IMsRdpClientNonScriptable3`.
 
+**The control can ask for a password itself.** When the one it was given is refused, Windows shows its own password box, and the server may show its own sign-in screen. `OnLoginComplete` then fires for a password the app never sees. Before saving the password that was typed in the app, set `IMsRdpClientNonScriptable5.AllowPromptingForCredentials = false`, so that a refused one ends the attempt, and drop it when `OnLogonError` reports a refusal (`DisconnectReasonClassifier.IsLoginRefused`).
+
 ---
 
 ## 5. Focus and keyboard: fighting the control's aggressive capture

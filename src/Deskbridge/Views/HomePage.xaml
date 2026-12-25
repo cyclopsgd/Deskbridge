@@ -1,0 +1,156 @@
+<UserControl x:Class="Deskbridge.Views.HomePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+    xmlns:vm="clr-namespace:Deskbridge.ViewModels">
+
+    <UserControl.Resources>
+        <!-- A computer that was used recently. The whole card is the button. -->
+        <Style x:Key="ComputerCardStyle" TargetType="Button">
+            <Setter Property="Margin" Value="0,0,12,12" />
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Card" Style="{StaticResource CardContainerStyle}">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Left" Width="36" Height="36" CornerRadius="7" Margin="0,2,13,0"
+                                        VerticalAlignment="Top">
+                                    <Border.Background>
+                                        <SolidColorBrush Color="{DynamicResource SystemAccentColorSecondary}" Opacity="0.16" />
+                                    </Border.Background>
+                                    <ui:SymbolIcon Symbol="Desktop20" FontSize="20"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                </Border>
+                                <ContentPresenter />
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Card" Property="Background" Value="{DynamicResource DeskbridgeCardHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Card" Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel x:Name="PageContent" MaxWidth="1080" Margin="40,32,40,28">
+            <TextBlock Text="Connect to a computer" Style="{StaticResource PageTitleStyle}" />
+
+            <Grid MaxWidth="640" HorizontalAlignment="Left" Margin="0,18,0,0"
+                  Width="{Binding ActualWidth, ElementName=PageContent}">
+                <ui:TextBox x:Name="AddressBox"
+                            Icon="{ui:SymbolIcon Search20}"
+                            PlaceholderText="Type a name or address"
+                            ClearButtonEnabled="False"
+                            FontSize="{DynamicResource DeskbridgeBodyFontSize}"
+                            MinHeight="44" VerticalContentAlignment="Center"
+                            Padding="12,0,112,0"
+                            AutomationProperties.Name="Name or address"
+                            Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
+                            PreviewKeyDown="AddressBox_PreviewKeyDown" />
+                <ui:Button Content="Connect" Appearance="Primary"
+                           HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0"
+                           MinHeight="32" Padding="16,0"
+                           Command="{Binding ConnectCommand}" />
+            </Grid>
+
+            <!-- While something is typed: what it could mean -->
+            <StackPanel MaxWidth="640" HorizontalAlignment="Left" Margin="0,8,0,0"
+                        Width="{Binding ActualWidth, ElementName=PageContent}"
+                        Visibility="{Binding IsSearching, Converter={StaticResource BoolToVisibility}}">
+                <ListBox x:Name="MatchList"
+                         ItemsSource="{Binding Matches}"
+                         SelectedItem="{Binding Selected}"
+                         AutomationProperties.Name="Matches"
+                         Background="Transparent" BorderThickness="0" Padding="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem" BasedOn="{StaticResource PickListItemStyle}">
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                            <EventSetter Event="PreviewMouseLeftButtonUp" Handler="Match_MouseLeftButtonUp" />
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:HomeItem}">
+                            <DockPanel Margin="13,7">
+                                <ui:SymbolIcon x:Name="Icon" DockPanel.Dock="Left" Symbol="Desktop20" FontSize="20" Margin="0,0,13,0"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding When}" Style="{StaticResource HintStyle}"
+                                           VerticalAlignment="Center" Margin="12,0,0,0" />
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Name}" Style="{StaticResource BodyStyle}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource CaptionStyle}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsAddress}" Value="True">
+                                    <Setter TargetName="Icon" Property="Symbol" Value="ArrowRight20" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="Nothing in your list matches. For a computer that isn't in it, type its name or address, like server01 or 10.0.0.5."
+                           Style="{StaticResource BodyMutedStyle}" TextWrapping="Wrap" Margin="4,8,0,0"
+                           Visibility="{Binding HasNoMatches, Converter={StaticResource BoolToVisibility}}" />
+            </StackPanel>
+
+            <StackPanel Visibility="{Binding IsSearching, Converter={StaticResource InverseBoolToVisibility}}">
+                <StackPanel Visibility="{Binding HasNoConnections, Converter={StaticResource InverseBoolToVisibility}}">
+                    <TextBlock Text="Recent" Style="{StaticResource PageHeadingStyle}" />
+                    <TextBlock Text="The computers you connect to will show up here."
+                               Style="{StaticResource BodyMutedStyle}" TextWrapping="Wrap"
+                               Visibility="{Binding ShowNothingUsedYet, Converter={StaticResource BoolToVisibility}}" />
+                    <!-- The margin takes back the space the cards leave on their right -->
+                    <ItemsControl ItemsSource="{Binding Recent}" Margin="0,0,-12,0" Focusable="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Columns="{Binding CardColumns, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:HomeItem}">
+                                <Button Style="{StaticResource ComputerCardStyle}"
+                                        AutomationProperties.Name="{Binding Name}"
+                                        Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                        CommandParameter="{Binding}">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name}" Style="{StaticResource BodyStyle}" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource CaptionStyle}"
+                                                   TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                                        <TextBlock Text="{Binding When}" Style="{StaticResource HintStyle}"
+                                                   TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <!-- A new installation -->
+                <StackPanel Visibility="{Binding HasNoConnections, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="Your list is empty" Style="{StaticResource PageHeadingStyle}" />
+                    <TextBlock Text="Save the computers you use often, and they are one click away. If you come from mRemoteNG, you can bring your list with you."
+                               Style="{StaticResource BodyMutedStyle}" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left" />
+                    <WrapPanel Margin="0,16,0,0">
+                        <ui:Button Content="New connection" Icon="{ui:SymbolIcon Add20}" Margin="0,0,8,8"
+                                   Command="{Binding DataContext.ConnectionTree.NewConnectionCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        <ui:Button Content="Import a list" Icon="{ui:SymbolIcon ArrowImport24}" Margin="0,0,0,8"
+                                   Command="{Binding DataContext.ConnectionTree.ImportCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                    </WrapPanel>
+                </StackPanel>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

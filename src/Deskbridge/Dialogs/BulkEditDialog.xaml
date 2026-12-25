@@ -8,7 +8,6 @@
     PrimaryButtonText="Apply"
     CloseButtonText="Cancel"
     PrimaryButtonAppearance="Primary"
-    IsPrimaryButtonEnabled="{Binding CanApply}"
     DefaultButton="Primary">
 
     <!-- BasedOn style for WPF-UI theming -->
@@ -21,7 +20,7 @@
 
         <!-- Section header (audit U7: CardTitleStyle is the in-dialog convention;
              UPPERCASE SectionLabelStyle is reserved for panel section labels) -->
-        <TextBlock Text="Fields to Edit" Style="{StaticResource CardTitleStyle}"
+        <TextBlock Text="What to change" Style="{StaticResource CardTitleStyle}"
             Margin="0,0,0,8" />
 
         <!-- Per-field grid: Auto (checkbox) / 72 (label) / * (input).
@@ -31,10 +30,11 @@
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="72" />
+                <ColumnDefinition Width="124" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -76,7 +76,7 @@
                 IsChecked="{Binding IsCredentialModeEnabled, Mode=TwoWay}"
                 ToolTip="Apply this field to all selected connections"
                 VerticalAlignment="Center" Margin="0,0,4,8" />
-            <TextBlock Grid.Row="2" Grid.Column="1" Text="Credential"
+            <TextBlock Grid.Row="2" Grid.Column="1" Text="Credentials"
                 Style="{StaticResource FieldLabelCompactStyle}"
                 VerticalAlignment="Center" Margin="0,0,0,8" />
             <!-- Explicit ItemTemplate avoids the "- - -" SelectionBoxItem glyph trap -->
@@ -132,8 +132,7 @@
             <!-- Explicit ItemTemplate avoids the "- - -" SelectionBoxItem glyph trap -->
             <ComboBox Grid.Row="5" Grid.Column="2"
                 ItemsSource="{Binding AvailableGroups}"
-                SelectedValue="{Binding GroupField.Value}"
-                SelectedValuePath="Id"
+                SelectedItem="{Binding GroupField.Value}"
                 IsEnabled="{Binding IsGroupEnabled}"
                 Margin="0,0,0,8">
                 <ComboBox.ItemTemplate>
@@ -142,7 +141,34 @@
                     </DataTemplate>
                 </ComboBox.ItemTemplate>
             </ComboBox>
+
+            <!-- Server that can't be verified -->
+            <CheckBox Grid.Row="6" Grid.Column="0"
+                IsChecked="{Binding IsWarnEnabled, Mode=TwoWay}"
+                ToolTip="Apply this field to all selected connections"
+                VerticalAlignment="Center" Margin="0,0,4,8" />
+            <TextBlock Grid.Row="6" Grid.Column="1" Text="Unverified server"
+                Style="{StaticResource FieldLabelCompactStyle}"
+                VerticalAlignment="Center" Margin="0,0,0,8" />
+            <ComboBox Grid.Row="6" Grid.Column="2"
+                ItemsSource="{Binding WarnOptions}"
+                SelectedValue="{Binding WarnField.Value}"
+                SelectedValuePath="Value"
+                IsEnabled="{Binding IsWarnEnabled}"
+                Margin="0,0,0,8">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding DisplayName}" />
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
         </Grid>
+
+        <TextBlock Text="The passwords saved for these connections will be removed."
+            Style="{StaticResource CaptionStyle}"
+            TextWrapping="Wrap"
+            Visibility="{Binding RemovesPasswords, Converter={StaticResource BoolToVisibility}}"
+            Margin="0,0,0,4" />
 
         <!-- Validation message (shown imperatively by OnButtonClick on invalid Apply) -->
         <TextBlock x:Name="ValidationMessage"

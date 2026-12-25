@@ -16,6 +16,11 @@ jobs:
 
       - name: Auto-merge patch and minor updates
         if: steps.metadata.outputs.update-type != 'version-update:semver-major'
-        run: gh pr merge "${{ github.event.pull_request.number }}" --auto --squash
+        # Works once the repository allows auto-merge and main requires the build check. Until then
+        # it says so instead of failing, and the updates are merged by hand.
+        run: |
+          gh pr merge "$PR" --auto --squash --repo "$GITHUB_REPOSITORY" ||
+            echo "::notice::Not merged automatically. Switch on 'Allow auto-merge' (Settings, General) and add a rule for main that requires the 'build' check."
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}

@@ -9,32 +9,59 @@
     PrimaryButtonText="Save"
     CloseButtonText="Cancel"
     PrimaryButtonAppearance="Primary"
-    IsPrimaryButtonEnabled="{Binding CanSave}"
     DefaultButton="Primary">
 
     <!-- BasedOn style for WPF-UI theming -->
     <ui:ContentDialog.Resources>
         <Style BasedOn="{StaticResource {x:Type ui:ContentDialog}}"
                TargetType="{x:Type local:ConnectionEditorDialog}" />
+
+        <!-- WPF-UI marks the selected tab only with a background, which is invisible on a dialog -->
+        <Style TargetType="{x:Type TabItem}" BasedOn="{StaticResource {x:Type TabItem}}">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type TabItem}">
+                        <Grid Margin="0,0,20,0" Background="Transparent">
+                            <ContentPresenter ContentSource="Header" Margin="0,6,0,10"
+                                              TextElement.Foreground="{TemplateBinding Foreground}" />
+                            <Border x:Name="Line" Height="2" CornerRadius="1" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                                    Visibility="Hidden" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                <Setter TargetName="Line" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </ui:ContentDialog.Resources>
 
-    <!-- Content: TabControl with 4 tabs -->
+    <!-- The tabs, and one line for what is wrong that stays visible whichever tab is open -->
+    <DockPanel Width="480">
+        <TextBlock DockPanel.Dock="Bottom" Text="{Binding Error}"
+            Style="{StaticResource ErrorTextStyle}"
+            Margin="0,0,0,8"
+            Visibility="{Binding Error, Converter={StaticResource NullToCollapsed}}" />
     <TabControl SelectedIndex="0">
 
         <!-- Tab 1: General -->
         <TabItem Header="General">
-            <StackPanel Margin="{StaticResource DialogContentMargin}" MinHeight="320">
+            <StackPanel Margin="{StaticResource DialogTabMargin}" MinHeight="320">
                 <TextBlock Text="Name" Style="{StaticResource FieldLabelStyle}" />
                 <ui:TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
-                    PlaceholderText="Connection name" Margin="{StaticResource FormFieldSpacing}" />
+                    PlaceholderText="Leave empty to use the hostname" Margin="{StaticResource FormFieldSpacing}" />
 
                 <TextBlock Text="Hostname" Style="{StaticResource FieldLabelStyle}" />
                 <ui:TextBox Text="{Binding Hostname, UpdateSourceTrigger=PropertyChanged}"
-                    PlaceholderText="hostname or IP" Margin="{StaticResource FormFieldSpacing}" />
-                <TextBlock Text="{Binding HostnameError}"
-                    Style="{StaticResource ErrorTextStyle}"
-                    Visibility="{Binding CanSave, Converter={StaticResource InverseBoolToVisibility}}" />
-
+                    PlaceholderText="Required: hostname or IP address" Margin="{StaticResource FormFieldSpacing}" />
                 <TextBlock Text="Port" Style="{StaticResource FieldLabelStyle}" />
                 <ui:TextBox Text="{Binding Port, UpdateSourceTrigger=PropertyChanged}"
                     PlaceholderText="3389" Margin="{StaticResource FormFieldSpacing}" />
@@ -61,7 +88,7 @@
 
         <!-- Tab 2: Credentials (D-11, D-13, CONN-09) -->
         <TabItem Header="Credentials">
-            <StackPanel Margin="{StaticResource DialogContentMargin}" MinHeight="320">
+            <StackPanel Margin="{StaticResource DialogTabMargin}" MinHeight="320">
                 <TextBlock Text="Credential mode" Style="{StaticResource FieldLabelStyle}" />
                 <!--
                      Explicit ItemTemplate forces SelectionBoxItem (collapsed visual)
@@ -91,7 +118,7 @@
 
                 <!-- InfoBar for Prompt mode -->
                 <ui:InfoBar Title="Prompt mode"
-                    Message="You will be asked for credentials each time you connect."
+                    Message="{Binding PromptMessage}"
                     Severity="Warning"
                     IsOpen="{Binding IsPromptInfoBarVisible, Mode=OneWay}"
                     IsClosable="False"
@@ -100,72 +127,64 @@
                 <!-- Credential fields (visible when not Prompt, enabled when Own) -->
                 <StackPanel Visibility="{Binding IsCredentialFieldsVisible, Converter={StaticResource BoolToVisibility}}">
                     <TextBlock Text="Username" Style="{StaticResource FieldLabelStyle}" />
-                    <ui:TextBox Text="{Binding Username}"
+                    <ui:TextBox Text="{Binding Username, UpdateSourceTrigger=PropertyChanged}"
                         PlaceholderText="username"
                         IsEnabled="{Binding IsCredentialFieldsEnabled}" Margin="{StaticResource FormFieldSpacing}" />
 
-                    <!-- Layer 1: "Password saved" button -->
-                    <ui:Button Content="Password saved"
-                        Command="{Binding ShowPasswordActionsCommand}"
-                        Visibility="{Binding ShowPasswordSavedButton, Converter={StaticResource BoolToVisibility}}"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left"
-                        Appearance="Secondary"
-                        Margin="{StaticResource FormFieldSpacing}">
-                        <ui:Button.Icon>
-                            <ui:SymbolIcon Symbol="LockClosed24" />
-                        </ui:Button.Icon>
-                    </ui:Button>
-
-                    <!-- Layer 2: "Clear password" button + undo arrow -->
-                    <Grid Visibility="{Binding ShowPasswordOptions, Converter={StaticResource BoolToVisibility}}"
-                          Margin="{StaticResource FormFieldSpacing}">
-                        <ui:Button Content="Clear password"
-                            Command="{Binding StartPasswordChangeCommand}"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Left"
-                            Appearance="Secondary">
-                            <ui:Button.Icon>
-                                <ui:SymbolIcon Symbol="Delete24" />
-                            </ui:Button.Icon>
-                        </ui:Button>
-                        <ui:Button Appearance="Transparent"
-                            Command="{Binding CancelPasswordChangeCommand}"
-                            HorizontalAlignment="Right"
-                            VerticalAlignment="Center"
-                            Width="28" Height="28"
-                            Padding="0" Margin="0,0,4,0"
-                            ToolTip="Back">
-                            <ui:SymbolIcon Symbol="ArrowUndo24" FontSize="14" />
-                        </ui:Button>
-                    </Grid>
-
-                    <!-- Password entry fields (new connections, or after clicking Clear password) -->
-                    <StackPanel Visibility="{Binding ShowPasswordFields, Converter={StaticResource BoolToVisibility}}">
+                    <!-- A password is saved: change it, remove it, or leave it -->
+                    <StackPanel Visibility="{Binding ShowPasswordSaved, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock Text="Password" Style="{StaticResource FieldLabelStyle}" />
-                        <ui:PasswordBox x:Name="PasswordBox"
-                            IsEnabled="{Binding IsCredentialFieldsEnabled}"
-                            Margin="{StaticResource FormFieldSpacing}" />
+                        <DockPanel Margin="{StaticResource FormFieldSpacing}">
+                            <ui:Button DockPanel.Dock="Right" Content="Remove" Margin="8,0,0,0"
+                                Command="{Binding RemovePasswordCommand}" />
+                            <ui:Button DockPanel.Dock="Right" Content="Change" Margin="8,0,0,0"
+                                Command="{Binding ChangePasswordCommand}" />
+                            <ui:SymbolIcon DockPanel.Dock="Left" Symbol="LockClosed16" FontSize="16"
+                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBlock Text="Saved in Windows" Style="{StaticResource BodyStyle}"
+                                VerticalAlignment="Center" />
+                        </DockPanel>
+                    </StackPanel>
 
-                        <TextBlock Text="Confirm Password" Style="{StaticResource FieldLabelStyle}" />
-                        <ui:PasswordBox x:Name="ConfirmPasswordBox"
-                            IsEnabled="{Binding IsCredentialFieldsEnabled}"
-                            Margin="{StaticResource FormFieldSpacing}" />
+                    <!-- Marked for removal -->
+                    <StackPanel Visibility="{Binding ShowPasswordRemoved, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Text="Password" Style="{StaticResource FieldLabelStyle}" />
+                        <DockPanel Margin="{StaticResource FormFieldSpacing}">
+                            <ui:Button DockPanel.Dock="Right" Content="Undo" Margin="8,0,0,0"
+                                Command="{Binding KeepPasswordCommand}" />
+                            <TextBlock Text="Will be removed when you save" Style="{StaticResource BodyMutedStyle}"
+                                VerticalAlignment="Center" />
+                        </DockPanel>
+                    </StackPanel>
 
-                        <TextBlock Text="{Binding PasswordMismatchError}"
-                            Style="{StaticResource ErrorTextStyle}"
+                    <!-- Password entry: nothing saved yet, or changing it -->
+                    <StackPanel Visibility="{Binding ShowPasswordFields, Converter={StaticResource BoolToVisibility}}">
+                        <Grid Margin="{StaticResource FormFieldSpacing}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Password" Style="{StaticResource FieldLabelStyle}" />
+                                <ui:PasswordBox x:Name="PasswordBox"
+                                    IsEnabled="{Binding IsCredentialFieldsEnabled}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Confirm password" Style="{StaticResource FieldLabelStyle}" />
+                                <ui:PasswordBox x:Name="ConfirmPasswordBox"
+                                    IsEnabled="{Binding IsCredentialFieldsEnabled}" />
+                            </StackPanel>
+                        </Grid>
+                        <ui:Button Content="Keep the saved password"
+                            Command="{Binding KeepPasswordCommand}"
+                            Visibility="{Binding ShowKeepPassword, Converter={StaticResource BoolToVisibility}}"
                             Margin="{StaticResource FormFieldSpacing}" />
-
-                        <ui:Button Content="Cancel"
-                            Command="{Binding CancelPasswordChangeCommand}"
-                            Visibility="{Binding IsChangingPassword, Converter={StaticResource BoolToVisibility}}"
-                            Appearance="Transparent"
-                            HorizontalAlignment="Right"
-                            Padding="8,4" FontSize="12" />
                     </StackPanel>
 
                     <TextBlock Text="Domain" Style="{StaticResource FieldLabelStyle}" />
-                    <ui:TextBox Text="{Binding Domain}"
+                    <ui:TextBox Text="{Binding Domain, UpdateSourceTrigger=PropertyChanged}"
                         PlaceholderText="domain (optional)"
                         IsEnabled="{Binding IsCredentialFieldsEnabled}" />
                 </StackPanel>
@@ -174,7 +193,7 @@
 
         <!-- Tab 3: Display -->
         <TabItem Header="Display">
-            <StackPanel Margin="{StaticResource DialogContentMargin}" MinHeight="320">
+            <StackPanel Margin="{StaticResource DialogTabMargin}" MinHeight="320">
                 <TextBlock Text="Resolution" Style="{StaticResource FieldLabelStyle}" />
                 <Grid Margin="0,0,0,4">
                     <Grid.ColumnDefinitions>
@@ -182,25 +201,54 @@
                         <ColumnDefinition Width="8" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <ui:TextBox Grid.Column="0" Text="{Binding DisplayWidth}"
+                    <ui:TextBox Grid.Column="0" Text="{Binding DisplayWidth, UpdateSourceTrigger=PropertyChanged}"
                         PlaceholderText="Auto" />
-                    <ui:TextBox Grid.Column="2" Text="{Binding DisplayHeight}"
+                    <ui:TextBox Grid.Column="2" Text="{Binding DisplayHeight, UpdateSourceTrigger=PropertyChanged}"
                         PlaceholderText="Auto" />
                 </Grid>
-                <TextBlock Text="Leave blank to match viewport size" Style="{StaticResource HintStyle}"
-                    Margin="{StaticResource FormFieldSpacing}" />
+                <TextBlock Text="Width and height in pixels. Leave both empty to fit the window."
+                    Style="{StaticResource HintStyle}" TextWrapping="Wrap"
+                    Margin="0,0,0,16" />
 
-                <ui:ToggleSwitch IsChecked="{Binding SmartSizing}" Content="Smart sizing" />
+                <DockPanel>
+                    <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding SmartSizing}"
+                        AutomationProperties.Name="Scale to fit" />
+                    <TextBlock Text="Scale to fit" Style="{StaticResource SettingLabelStyle}" />
+                </DockPanel>
+                <TextBlock Text="Shrinks or enlarges the picture when the size above does not match the window. When off, you scroll."
+                    Style="{StaticResource HintStyle}" TextWrapping="Wrap" />
             </StackPanel>
         </TabItem>
 
-        <!-- Tab 4: Notes -->
+        <!-- Tab 4: Advanced -->
+        <TabItem Header="Advanced">
+            <StackPanel Margin="{StaticResource DialogTabMargin}" MinHeight="320">
+                <DockPanel>
+                    <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding WarnIfNotVerified}"
+                        AutomationProperties.Name="Warn when the server can't be verified" />
+                    <TextBlock Text="Warn when the server can't be verified" Style="{StaticResource SettingLabelStyle}" />
+                </DockPanel>
+                <TextBlock Text="Asks before your password goes to a server that can't prove who it is. Servers with a self-signed certificate ask once; tick &quot;Don't ask me again&quot; if you trust them."
+                    Style="{StaticResource HintStyle}" TextWrapping="Wrap" Margin="0,0,0,20" />
+
+                <DockPanel>
+                    <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding UseNetworkLevelAuthentication}"
+                        AutomationProperties.Name="Network Level Authentication" />
+                    <TextBlock Text="Network Level Authentication" Style="{StaticResource SettingLabelStyle}" />
+                </DockPanel>
+                <TextBlock Text="Leave on for Windows servers. Turn off if a Linux server (xrdp) never finishes connecting."
+                    Style="{StaticResource HintStyle}" TextWrapping="Wrap" />
+            </StackPanel>
+        </TabItem>
+
+        <!-- Tab 5: Notes -->
         <TabItem Header="Notes">
-            <ui:TextBox Text="{Binding Notes}" AcceptsReturn="True"
-                TextWrapping="Wrap" MinHeight="320" Margin="{StaticResource DialogContentMargin}"
+            <ui:TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
+                TextWrapping="Wrap" MinHeight="320" Margin="{StaticResource DialogTabMargin}"
                 VerticalScrollBarVisibility="Auto"
                 PlaceholderText="Add notes about this connection…" />
         </TabItem>
 
     </TabControl>
+    </DockPanel>
 </ui:ContentDialog>

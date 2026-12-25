@@ -6,8 +6,99 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 > **Note:** this changelog was not maintained between 1.0.0 and 1.2.4 — releases
-> v1.0.1 through v1.2.4 (see git tags) are not documented here. The `[Unreleased]`
-> section below tracks changes on top of v1.2.4.
+> v1.0.1 through v1.2.4 (see git tags) are not documented here.
+
+## [Unreleased]
+
+## [1.3.0]
+
+### Update by hand from 1.2.5
+
+The update notice in 1.2.5 and earlier does not work. Download the installer of the new version
+once and run it over the old one; your connections and passwords stay.
+
+**Do not uninstall 1.2.5 first.** Its uninstaller deletes all connections and settings. To be safe,
+copy the folder `%AppData%\Deskbridge` somewhere before you begin.
+
+### Changed
+
+**A new look**
+- Tabs are in the title bar, like in a browser, and the blue bar at the bottom is gone. The remote
+  desktop has more room.
+- A home page with one box to connect, which finds connections by name and takes any address, and
+  the computers you used last. *Quick Connect* (Ctrl+T) goes here.
+- The list has more space between rows, a dot for connections that are open, and a pencil and a menu on
+  the row under the mouse. Adding and importing are behind the **+** above it.
+- The fields below the list are gone. Everything about a connection is in one place, its editor: the
+  pencil, F2, or *Edit* in the menu.
+- Settings have a page of their own with a line of explanation under each one. The idle time is chosen
+  from a list; another time that was set before stays.
+- Dialogs, menus and the lock screen match. While the app is locked, the tabs don't show server names.
+
+### Fixed
+
+**Your data**
+- A `connections.json` that is damaged, locked by another program or from a newer version is no longer
+  loaded as an empty list and then overwritten. It is set aside, a copy is used, and Deskbridge says so.
+- A change that can't be saved is taken back on screen too, with a message. Saving tries again for
+  a moment when a virus scanner or backup program has the file open.
+- Uninstalling no longer deletes your connections and settings, unless you turn that on in Settings.
+- Two open copies of Deskbridge overwrote each other. Starting it again now shows the one that is open.
+
+**Lock**
+- The lock screen could be replaced by another dialog, and shortcuts, exports and menus worked behind
+  it. It now covers and switches off the whole window, and sessions stay hidden until you unlock.
+- Turning the lock and its idle time on or off takes effect at once and is saved.
+- Wrong guesses have to wait longer each time. A damaged password file no longer turns the lock off.
+
+**Sessions**
+- Every tab reconnects on its own. Before, a second drop took over the first, and closing a tab did
+  not stop its attempts.
+- Deskbridge no longer fights over a session that someone else took over, or repeats a wrong password.
+  A session that comes back and drops at once is not tried forever.
+- Only the session of the active tab shows. Two password prompts at once no longer lose one.
+- Dialogs, including the crash dialog, are no longer hidden behind a session.
+
+**Connections and logins**
+- Changes to a user name, domain or password take effect everywhere, also in bulk edit and on folders.
+- Pressing Enter in a text field of an editor keeps what you just typed.
+- Deleting a folder deletes what is in it, after telling you how much that is. Dragging keeps the order.
+- Search shows results inside their folders, and only acts on what you can see.
+- The user name of a connection wins over the one stored next to its password.
+- User names like `bob@company.com` are saved as typed. They came back as user `bob` in the domain
+  `company.com`, which is a different account when that is not the name of a Windows domain.
+- A screen size set on a connection is used.
+- Passwords from before version 1.1 are copied once, and the ones of the Windows Remote Desktop client stay.
+
+**Import and export**
+- Replacing connections by an import no longer gives one account the saved password of another.
+- A user name written as `CORP\bob` in mRemoteNG is taken apart into user and domain.
+- mRemoteNG import keeps notes and server settings, skips connections you already have, and no longer
+  turns SSH or VNC entries into RDP connections.
+
+**The rest**
+- *Connect all* no longer asks every time when the session limit warning is off.
+- Bulk edit no longer moves connections out of their folders when *Group* is ticked without a choice.
+- The update notice appears, updating closes the sessions properly first, and progress shows.
+- The audit log records all events the documentation lists.
+- Command palette arrow keys and Enter, the tab menu, and shortcuts while a text field has the focus.
+- Text no longer cut off at larger text sizes, fields that line up, and tabs that scroll to the active one.
+
+### Added
+
+- Asks for a missing password when you connect, and offers to remember it once it worked. A
+  wrong one ends the attempt, and connecting again asks again.
+- Asks before connecting to a server that can't prove who it is. On for new connections; existing ones
+  keep their setting. Also in bulk edit.
+- Connect to a computer once without adding it to the list: type its address on the home page (Ctrl+T).
+- *Stay unlocked while I work in a session*, off by default.
+- *Continue without a password* on first start.
+- Tests that drive the real window, in `tests/Deskbridge.UiTests`.
+
+### For maintainers
+
+- The release build uses the `vpk` version that matches the Velopack package.
+- The package licence said MIT; it is GPL-3.0, like the `LICENSE` file.
 
 ## [1.2.5] - 2026-07-07
 

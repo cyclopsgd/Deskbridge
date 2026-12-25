@@ -105,8 +105,8 @@ write "blocked — A1 failure" and attach the failing log line.
 
 - [ ] Ctrl+Tab followed immediately by Ctrl+W closes the newly-focused tab (not
   the previously-focused one) — shortcut chain works.
-- [ ] Click Connections in the icon rail (panel opens), then Ctrl+Tab. The tab
-  cycles correctly even when the panel is open — `PreviewKeyDown` handler at
+- [ ] Click a connection in the list, then Ctrl+Tab. The tab
+  cycles correctly even when the list has the focus — `PreviewKeyDown` handler at
   FluentWindow root level is reached regardless of focus inside the panel.
 - [ ] Focus a text field in the Connection editor dialog. Ctrl+Tab in the
   dialog does NOT cycle app tabs — dialog handles Ctrl+Tab first (standard

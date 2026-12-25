@@ -7,45 +7,51 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d"
     d:DataContext="{d:DesignInstance Type=vm:ReconnectOverlayViewModel}"
-    Background="{DynamicResource DeskbridgeScrimBrush}"
     HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
     <!--
-        Plan 04-03 D-07 overlay. Rendered on top of a collapsed WindowsFormsHost
-        (AirspaceSwapper.HideWithoutSnapshot) so WPF wins airspace unambiguously.
-        Visual design is intentionally minimal — Phase 6 ui-phase refines.
+        Plan 04-03 D-07 overlay. Shown in place of the session, whose own view has been removed,
+        so nothing of the remote desktop can paint over it.
     -->
-    <ui:Card HorizontalAlignment="Center" VerticalAlignment="Center"
-             Padding="24" MaxWidth="420">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <Border HorizontalAlignment="Center" VerticalAlignment="Center"
+            Width="360" Margin="16" Padding="24" CornerRadius="8"
+            Background="{DynamicResource DeskbridgeCardBackgroundBrush}"
+            BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+            BorderThickness="1">
         <StackPanel>
             <TextBlock Text="{Binding ConnectionName}"
                        Style="{StaticResource CaptionStyle}"
+                       TextTrimming="CharacterEllipsis"
                        Margin="{StaticResource FormFieldLabelMargin}" />
             <TextBlock Text="{Binding AttemptText}"
                        Style="{StaticResource CardTitleStyle}"
-                       Margin="{StaticResource FormFieldSpacing}" />
+                       AutomationProperties.LiveSetting="Polite"
+                       TextWrapping="Wrap" />
+            <TextBlock Text="{Binding Reason}"
+                       Style="{StaticResource BodyMutedStyle}"
+                       TextWrapping="Wrap"
+                       Margin="0,8,0,0"
+                       Visibility="{Binding Reason, Converter={StaticResource NullToCollapsed}}" />
 
-            <!-- Auto mode: spinner + countdown -->
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,12"
-                        Visibility="{Binding Mode, Converter={StaticResource EnumToVisibility}, ConverterParameter=Auto}">
-                <ui:ProgressRing IsIndeterminate="True" Width="20" Height="20" Margin="0,0,8,0" />
-                <TextBlock Text="{Binding Delay, StringFormat='next attempt in {0:%s}s'}"
-                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+            <StackPanel Orientation="Horizontal" Margin="0,16,0,0"
+                        Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
+                <ui:ProgressRing IsIndeterminate="True" Width="16" Height="16" Margin="0,0,10,0" />
+                <TextBlock Text="{Binding Progress}"
+                           Style="{StaticResource BodyMutedStyle}"
                            VerticalAlignment="Center" />
             </StackPanel>
 
-            <!-- Button row -->
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <!-- Auto mode: Cancel only -->
-                <ui:Button Content="Cancel" Command="{Binding CancelCommand}"
-                           Visibility="{Binding Mode, Converter={StaticResource EnumToVisibility}, ConverterParameter=Auto}" />
-                <!-- Manual mode: Reconnect (primary) + Close -->
-                <ui:Button Content="Reconnect" Appearance="Primary"
-                           Command="{Binding ReconnectCommand}"
-                           Visibility="{Binding Mode, Converter={StaticResource EnumToVisibility}, ConverterParameter=Manual}"
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+                <ui:Button Content="Cancel" MinWidth="88" Command="{Binding CancelCommand}"
+                           Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                <ui:Button Content="Close tab" MinWidth="88" Command="{Binding CloseCommand}"
+                           Visibility="{Binding IsBusy, Converter={StaticResource InverseBoolToVisibility}}"
                            Margin="0,0,8,0" />
-                <ui:Button Content="Close" Command="{Binding CloseCommand}"
-                           Visibility="{Binding Mode, Converter={StaticResource EnumToVisibility}, ConverterParameter=Manual}" />
+                <ui:Button Content="Reconnect" MinWidth="88" Appearance="Primary"
+                           Command="{Binding ReconnectCommand}"
+                           Visibility="{Binding IsBusy, Converter={StaticResource InverseBoolToVisibility}}" />
             </StackPanel>
         </StackPanel>
-    </ui:Card>
+    </Border>
+    </ScrollViewer>
 </UserControl>

@@ -104,6 +104,7 @@ public class ImportWizardViewModelTests
             bus: bus,
             audit: audit,
             executor: executor,
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
     }
 
@@ -140,6 +141,7 @@ public class ImportWizardViewModelTests
             bus: Substitute.For<IEventBus>(),
             audit: Substitute.For<IAuditLogger>(),
             executor: new Deskbridge.Core.Services.MRemoteNGImportExecutor(),
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
 
         // Force no importer selected
@@ -409,9 +411,13 @@ public class ImportWizardViewModelTests
 
     // ---------------------------------------------------------------- Test 13
 
-    // Test 13: Duplicate hostname detected produces auto-rename (DuplicateItems populated)
-    [Fact]
-    public async Task ImportSelected_DuplicateHostname_AutoRenamesAndIncrementsRenamedCount()
+    // Test 13: what happens to a connection that is already in the list is the person's choice
+    [Theory]
+    [InlineData(DuplicateAction.Skip, 2, 1, 0)]
+    [InlineData(DuplicateAction.Overwrite, 3, 0, 0)]
+    [InlineData(DuplicateAction.Rename, 3, 0, 1)]
+    public async Task ImportSelected_ConnectionAlreadyInTheList_FollowsTheChoice(
+        DuplicateAction choice, int imported, int skipped, int renamed)
     {
         var importResult = BuildStandardImportResult();
         var importer = BuildMockImporter(importResult);
@@ -439,16 +445,101 @@ public class ImportWizardViewModelTests
             bus: Substitute.For<IEventBus>(),
             audit: Substitute.For<IAuditLogger>(),
             executor: new Deskbridge.Core.Services.MRemoteNGImportExecutor(),
+            credentials: Substitute.For<ICredentialService>(),
             fileBrowser: null);
 
         using var stream = EmptyStream();
         await vm.ParseFromStreamAsync(stream);
+        vm.DuplicateCount.Should().Be(1, "a1.local is in the list");
+        vm.Duplicates.Should().Be(DuplicateAction.Skip, "importing a file again must not double everything");
+        vm.Duplicates = choice;
         await vm.ImportSelectedAsync();
 
-        // One connection (a1.local) was a duplicate and should have been auto-renamed
-        vm.RenamedCount.Should().Be(1, "a1.local matches an existing connection hostname");
-        // Total imported still includes the renamed one
-        vm.ImportedCount.Should().Be(3);
+        (vm.ImportedCount, vm.SkippedCount, vm.RenamedCount).Should().Be((imported, skipped, renamed));
+    }
+
+    private static ImportedNode Folder(string name, params ImportedNode[] children) =>
+        new(name, ImportNodeType.Container, null, 3389, null, null, Protocol.Rdp, null, children);
+
+    private static ImportedNode Server(string name, Protocol protocol = Protocol.Rdp, string? protocolName = "RDP") =>
+        new(name, ImportNodeType.Connection, name + ".local", 3389, null, null, protocol, "notes of " + name, [], protocolName);
+
+    private static async Task<(ImportWizardViewModel Vm, List<ConnectionModel> Saved, List<ConnectionGroup> Groups)> Preview(
+        params ImportedNode[] nodes)
+    {
+        var store = Substitute.For<IConnectionStore>();
+        var saved = new List<ConnectionModel>();
+        var groups = new List<ConnectionGroup>();
+        store.When(s => s.SaveBatch(Arg.Any<IEnumerable<ConnectionModel>>(), Arg.Any<IEnumerable<ConnectionGroup>>()))
+            .Do(ci =>
+            {
+                saved.AddRange(ci.Arg<IEnumerable<ConnectionModel>>());
+                groups.AddRange(ci.Arg<IEnumerable<ConnectionGroup>>());
+            });
+        var vm = BuildViewModel(BuildMockImporter(new ImportResult(nodes, 0, 0)), store);
+        using var stream = EmptyStream();
+        await vm.ParseFromStreamAsync(stream);
+        return (vm, saved, groups);
+    }
+
+    [Fact]
+    public async Task TickingOneConnectionInAnUntickedFolder_ImportsItInItsFolder()
+    {
+        var (vm, saved, groups) = await Preview(Folder("Lab", Folder("Web", Server("one"), Server("two"))));
+        var lab = vm.PreviewItems[0];
+        lab.IsChecked = false;
+
+        lab.Children[0].Children[1].IsChecked = true;
+        lab.IsChecked.Should().BeNull("a part of it is ticked");
+        await vm.ImportSelectedAsync();
+
+        saved.Should().ContainSingle().Which.Name.Should().Be("two");
+        groups.Select(g => g.Name).Should().Equal("Lab", "Web");
+    }
+
+    [Fact]
+    public async Task FolderTick_FollowsWhatIsInIt()
+    {
+        var (vm, _, _) = await Preview(Folder("Lab", Server("one"), Server("two")));
+        var lab = vm.PreviewItems[0];
+
+        lab.Children[0].IsChecked = false;
+        lab.IsChecked.Should().BeNull();
+        lab.Children[1].IsChecked = false;
+        lab.IsChecked.Should().BeFalse();
+        lab.IsChecked = true;
+        lab.Children.Should().OnlyContain(c => c.IsChecked == true);
+    }
+
+    [Fact]
+    public async Task OtherProtocols_CannotBeTicked_AndAreNotImported()
+    {
+        var (vm, saved, groups) = await Preview(
+            Folder("Mixed", Server("rdp"), Server("shell", Protocol.Ssh, "SSH2")),
+            Folder("Linux", Server("other", Protocol.Other, "Telnet")));
+
+        vm.UnsupportedCount.Should().Be(2);
+        vm.PreviewItems[0].IsChecked.Should().BeTrue("everything that can be imported is ticked");
+        vm.PreviewItems[0].Children[1].Detail.Should().Be("SSH2 is not supported");
+        vm.PreviewItems[1].IsChecked.Should().BeFalse();
+        await vm.ImportSelectedAsync();
+
+        saved.Should().ContainSingle().Which.Name.Should().Be("rdp");
+        saved[0].Notes.Should().Be("notes of rdp");
+        groups.Select(g => g.Name).Should().Equal("Mixed");
+    }
+
+    [Fact]
+    public async Task NextWithNothingTicked_SaysWhatIsMissing()
+    {
+        var (vm, saved, _) = await Preview(Server("one"));
+        vm.PreviewItems[0].IsChecked = false;
+
+        await vm.NextStepCommand.ExecuteAsync(null);
+
+        vm.ErrorMessage.Should().Be("Tick at least one connection.");
+        vm.CurrentStep.Should().Be(3);
+        saved.Should().BeEmpty();
     }
 
     // ---------------------------------------------------------------- Test 14

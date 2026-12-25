@@ -29,6 +29,22 @@ public enum DisconnectCategory
     Logoff,
     /// <summary>Any code not in the documented table. Default retry behaviour.</summary>
     Unknown,
+
+    // The categories below come from the extended reason. In all of them somebody or something
+    // on the server ended the session on purpose, so reconnecting on our own would undo it.
+
+    /// <summary>The account signed in from another computer and took the session over.</summary>
+    ReplacedByOtherConnection,
+    /// <summary>The session was disconnected on the server (an administrator, or Start > Disconnect).</summary>
+    DisconnectedOnServer,
+    /// <summary>The session was signed out by an administrator or a policy.</summary>
+    SignedOutByServer,
+    /// <summary>The server's idle limit was reached.</summary>
+    IdleTimeout,
+    /// <summary>The server's sign-in time limit was reached.</summary>
+    LogonTimeout,
+    /// <summary>The server refused this user or this connection.</summary>
+    AccessDenied,
 }
 
 /// <summary>
@@ -69,6 +85,49 @@ public static class DisconnectReasonClassifier
         _ when ProtocolCodes.Contains(discReason) => DisconnectCategory.Protocol,
         _ => DisconnectCategory.Unknown,
     };
+
+    /// <summary>
+    /// Classifies a disconnect using the extended reason as well. The basic reason 3 ("ended by
+    /// the server") covers a reboot, where reconnecting helps, and a takeover from another
+    /// computer, where reconnecting takes the session straight back from the person who just
+    /// signed in. Only the extended reason tells them apart (RDP-ACTIVEX-PITFALLS §7).
+    /// </summary>
+    public static DisconnectCategory Classify(int discReason, int extendedReason) => extendedReason switch
+    {
+        1 or 11 => DisconnectCategory.DisconnectedOnServer,
+        2 => DisconnectCategory.SignedOutByServer,
+        3 => DisconnectCategory.IdleTimeout,
+        4 => DisconnectCategory.LogonTimeout,
+        5 => DisconnectCategory.ReplacedByOtherConnection,
+        7 or 8 or 9 => DisconnectCategory.AccessDenied,
+        10 => DisconnectCategory.Authentication,
+        12 => DisconnectCategory.Logoff,
+        >= 256 and <= 267 => DisconnectCategory.Licensing,
+        _ => Classify(discReason),
+    };
+
+    /// <summary>
+    /// One plain sentence for the reconnect overlay when we are not going to retry on our own.
+    /// </summary>
+    public static string ExplainToUser(DisconnectCategory category) => category switch
+    {
+        DisconnectCategory.ReplacedByOtherConnection => "This account signed in from another computer.",
+        DisconnectCategory.DisconnectedOnServer => "The session was disconnected on the server.",
+        DisconnectCategory.SignedOutByServer => "The session was signed out on the server.",
+        DisconnectCategory.IdleTimeout => "The server closed the session because it was idle.",
+        DisconnectCategory.LogonTimeout => "The server closed the session because signing in took too long.",
+        DisconnectCategory.AccessDenied => "The server refused the connection.",
+        DisconnectCategory.Authentication => "The server did not accept the sign-in details.",
+        DisconnectCategory.Licensing => "The server has a Remote Desktop licensing problem.",
+        _ => "The connection to the server was lost.",
+    };
+
+    /// <summary>
+    /// Whether this logon "error" means that the password we sent did not sign the person in. The
+    /// others are reported during a normal sign-in too: -2 is "the logon goes on", -3 to -7 are
+    /// other screens of the server, and 3 is a notice such as a legal text.
+    /// </summary>
+    public static bool IsLoginRefused(int logonError) => logonError is not ((>= -7 and <= -2) or 3);
 
     /// <summary>
     /// D-06 skip gate. Returns <c>true</c> for categories whose transient failure

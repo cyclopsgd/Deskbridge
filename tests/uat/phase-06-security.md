@@ -23,7 +23,7 @@ setup flow with disk persistence.
    - Button text reads **"Set Password"**.
    - Body copy reads verbatim: *"Set a master password to protect your connections. This password cannot be recovered — choose something memorable."*
    - No title-bar "X" close button. No Primary/Secondary/Close button row below the card.
-   - Background is fully opaque — no shell chrome (connections panel, RDP tabs, status bar, title bar) is visible behind the dialog.
+   - Background is fully opaque — nothing of the window (list, tabs, page) is visible behind it. Only the window buttons stay.
 4. Type a **7-character** password in both fields. Click Set Password.
    - **Expect:** error message *"Password must be at least 8 characters."* (red text below the confirm field). `auth.json` is NOT written.
 5. Type an **8+ character** password in the first field; type a DIFFERENT 8+ char password in Confirm. Click Set Password.

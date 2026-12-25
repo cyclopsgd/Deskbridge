@@ -17,14 +17,16 @@ namespace Deskbridge;
 /// <item>Phase 6 Plan 06-03: Ctrl+Shift+P (open command palette — no-op command,
 /// the actual dialog open is in <see cref="MainWindow.OnPreviewKeyDown"/> since
 /// the router has no IContentDialogService dependency), Ctrl+N (new connection —
-/// delegates to <see cref="MainWindowViewModel.ConnectionTree"/>), Ctrl+T (quick
-/// connect), F11 (toggle fullscreen, D-05), Esc (exit fullscreen when active;
+/// delegates to <see cref="MainWindowViewModel.ConnectionTree"/>), Ctrl+T (home
+/// page), F11 (toggle fullscreen, D-05), Esc (exit fullscreen when active;
 /// pass through otherwise so ContentDialog gets its native backdrop-close).</item>
 /// <item>Phase 6 Plan 06-04: Ctrl+L (manual app lock — SEC-04 / D-18).
 /// LockAppCommand delegates to AppLockController.LockAsync which is idempotent.</item>
 /// </list>
 ///
-/// <para>Ctrl+W stays in XAML <c>KeyBinding</c> — we do not re-handle it here.</para>
+/// <para>Every app shortcut is here and nowhere else. <see cref="MainWindow.OnPreviewKeyDown"/>
+/// asks first whether the app is locked or a dialog is open; a shortcut declared as a
+/// <c>KeyBinding</c> in XAML would get past that check.</para>
 /// </summary>
 public static class KeyboardShortcutRouter
 {
@@ -102,8 +104,8 @@ public static class KeyboardShortcutRouter
             return true;
         }
 
-        // Plan 06-03 Ctrl+T — quick connect (CMD-04). Ctrl+Shift+T matches earlier
-        // (ReopenLastClosed) so this branch runs only when Shift is NOT held.
+        // Plan 06-03 Ctrl+T — the home page, ready to type an address (CMD-04).
+        // Ctrl+Shift+T is ReopenLastClosed, so this branch runs only when Shift is NOT held.
         if (!shift && key == Key.T)
         {
             if (vm.QuickConnectCommand.CanExecute(null))
@@ -120,10 +122,14 @@ public static class KeyboardShortcutRouter
             return true;
         }
 
-        // Ctrl+F4 — close active tab.
-        if (!shift && key == Key.F4)
+        // Ctrl+W / Ctrl+F4 — close active tab, which can be Settings. Home can't be closed.
+        if (!shift && (key == Key.W || key == Key.F4))
         {
-            if (vm.ActiveTab is { } active
+            if (vm.IsSettingsShown)
+            {
+                vm.CloseSettingsCommand.Execute(null);
+            }
+            else if (vm.ActiveTab is { } active
                 && vm.CloseTabCommand.CanExecute(active))
             {
                 vm.CloseTabCommand.Execute(active);

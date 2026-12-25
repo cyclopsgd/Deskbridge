@@ -133,24 +133,75 @@ public sealed class IdleLockServiceTests
         });
     }
 
-    // --------------------------------------------------------------------
-    // Test 6 — Source-grep for the Pitfall 6 filter. KeyEventArgs / real
-    //          PreProcessInputEventArgs construction is impractical, so
-    //          we assert the handler body contains the right sentinels.
-    // --------------------------------------------------------------------
     [Fact]
-    public void IdleLockService_Source_ContainsPitfall6Filter()
+    public void HandleInputFromSource_FormattedText_IsActivityToo()
     {
-        var solutionRoot = FindSolutionRoot(AppContext.BaseDirectory);
-        var svcCs = System.IO.File.ReadAllText(System.IO.Path.Combine(solutionRoot,
-            "src", "Deskbridge", "Services", "IdleLockService.cs"));
+        _ = _fixture;
+        StaRunner.Run(() =>
+        {
+            using var svc = new IdleLockService(Substitute.For<IEventBus>(), SecuritySettingsRecord.Default);
+            var text = new System.Windows.Documents.Run("text");
+            _ = new TextBlock(text);
 
-        svcCs.Should().Contain("FindAncestor<WindowsFormsHost>",
-            "Pitfall 6: IdleLockService must filter input that came from inside a WindowsFormsHost");
-        svcCs.Should().Contain("InputManager.Current.PreProcessInput",
-            "Pattern 8: subscribe to the WPF input-manager pre-process pipeline");
-        svcCs.Should().Contain("InputManager.Current.PreProcessInput -= ",
-            "Dispose must unsubscribe the handler — static/singleton event otherwise leaks");
+            svc.HandleInputFromSource(text).Should().BeTrue();
+        });
+    }
+
+    // Tests 1 to 5 call the handler themselves. This one uses the mouse, as a person does.
+    [Fact]
+    public void UsingTheMouse_StartsCountingAgain_UntilTheServiceIsDisposed()
+    {
+        _ = _fixture;
+        StaRunner.Run(() =>
+        {
+            var bus = Substitute.For<IEventBus>();
+            var svc = new IdleLockService(bus, SecuritySettingsRecord.Default);
+            RunOut();
+            MoveMouse();
+            svc.IsTimerRunning.Should().BeTrue();
+
+            RunOut();
+            svc.Dispose();
+            MoveMouse();
+            svc.IsTimerRunning.Should().BeFalse();
+
+            void RunOut()
+            {
+                svc.SetIntervalForTesting(TimeSpan.FromMilliseconds(20));
+                for (var i = 0; i < 100 && svc.IsTimerRunning; i++) PumpDispatcherFor(TimeSpan.FromMilliseconds(20));
+                svc.IsTimerRunning.Should().BeFalse("it stops when the time is up");
+            }
+
+            static void MoveMouse() => System.Windows.Input.InputManager.Current.ProcessInput(
+                new System.Windows.Input.MouseEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0)
+                {
+                    RoutedEvent = System.Windows.Input.Mouse.PreviewMouseMoveEvent, Source = new System.Windows.Controls.Button(),
+                });
+        });
+    }
+
+    [Fact]
+    public void NewSettings_CountAtOnce()
+    {
+        _ = _fixture;
+        StaRunner.Run(() =>
+        {
+            var bus = new Deskbridge.Core.Services.EventBus();
+            var security = SecuritySettingsRecord.Default with { RequireMasterPassword = true, AutoLockTimeoutMinutes = 15 };
+            using var svc = new IdleLockService(bus, security);
+            (svc.IsTimerRunning, svc.Interval).Should().Be((true, TimeSpan.FromMinutes(15)));
+
+            bus.Publish(new SecuritySettingsChangedEvent(security with { AutoLockTimeoutMinutes = 5 }));
+            (svc.IsTimerRunning, svc.Interval).Should().Be((true, TimeSpan.FromMinutes(5)));
+
+            bus.Publish(new SecuritySettingsChangedEvent(security with { RequireMasterPassword = false }));
+            svc.IsTimerRunning.Should().BeFalse();
+            svc.HandleInputFromSource(null).Should().BeFalse("there is nothing to lock with");
+            svc.IsTimerRunning.Should().BeFalse();
+
+            bus.Publish(new SecuritySettingsChangedEvent(security));
+            (svc.IsTimerRunning, svc.Interval).Should().Be((true, TimeSpan.FromMinutes(15)));
+        });
     }
 
     // ---------- helpers ----------
@@ -167,16 +218,5 @@ public sealed class IdleLockServiceTests
         stopTimer.Start();
         System.Windows.Threading.Dispatcher.PushFrame(frame);
         stopTimer.Stop();
-    }
-
-    private static string FindSolutionRoot(string startPath)
-    {
-        var dir = new System.IO.DirectoryInfo(startPath);
-        while (dir is not null)
-        {
-            if (dir.GetFiles("Deskbridge.sln").Length > 0) return dir.FullName;
-            dir = dir.Parent;
-        }
-        throw new InvalidOperationException($"Could not locate Deskbridge.sln from {startPath}");
     }
 }

@@ -111,7 +111,7 @@ public class BulkEditViewModelTests
         typeof(ConnectionModel).GetProperties()
             .Should().NotContain(p => p.Name.Contains("Password", StringComparison.OrdinalIgnoreCase));
         typeof(BulkEditViewModel).GetProperties()
-            .Should().NotContain(p => p.Name.Contains("Password", StringComparison.OrdinalIgnoreCase));
+            .Should().NotContain(p => p.PropertyType == typeof(string) && p.Name.Contains("Password", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -121,16 +121,16 @@ public class BulkEditViewModelTests
         sut.PortField.IsEnabled = true;
 
         sut.PortField.Value = "70000"; // out of 1..65535
-        sut.Validate().Should().BeFalse();
+        sut.FindProblem().Should().NotBeNull();
 
         sut.PortField.Value = "0"; // below range
-        sut.Validate().Should().BeFalse();
+        sut.FindProblem().Should().NotBeNull();
 
         sut.PortField.Value = "65535"; // boundary OK
-        sut.Validate().Should().BeTrue();
+        sut.FindProblem().Should().BeNull();
 
         sut.PortField.Value = "1"; // boundary OK
-        sut.Validate().Should().BeTrue();
+        sut.FindProblem().Should().BeNull();
     }
 
     [Fact]
@@ -140,13 +140,13 @@ public class BulkEditViewModelTests
         sut.HostnameField.IsEnabled = true;
 
         sut.HostnameField.Value = "";   // empty not allowed when checked
-        sut.Validate().Should().BeFalse();
+        sut.FindProblem().Should().NotBeNull();
 
         sut.HostnameField.Value = "   "; // whitespace not allowed
-        sut.Validate().Should().BeFalse();
+        sut.FindProblem().Should().NotBeNull();
 
         sut.HostnameField.Value = "ok.local";
-        sut.Validate().Should().BeTrue();
+        sut.FindProblem().Should().BeNull();
     }
 
     [Fact]
@@ -157,7 +157,9 @@ public class BulkEditViewModelTests
         var sut = new BulkEditViewModel(models);
 
         sut.GroupField.IsEnabled = true;
-        sut.GroupField.Value = targetGroupId; // GroupId is Guid? on ConnectionModel
+        sut.FindProblem().Should().Be("Choose a group.", "without a choice everything would leave its folder");
+        sut.GroupField.Value = new GroupDisplayItem(targetGroupId, "Target", 0);
+        sut.FindProblem().Should().BeNull();
         sut.ApplyToModels(models);
 
         models.Should().AllSatisfy(m => m.GroupId.Should().Be(targetGroupId));

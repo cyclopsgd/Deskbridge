@@ -57,14 +57,12 @@ public sealed class MRemoteNGImportExecutorTests
         IReadOnlyList<ImportedNode> roots,
         IReadOnlyList<ConnectionModel>? existing = null,
         IReadOnlyList<ConnectionGroup>? existingGroups = null,
-        params (string Hostname, DuplicateAction Action)[] resolutions)
+        DuplicateAction duplicates = DuplicateAction.Skip)
         => new(
             CheckedNodes: roots,
             ExistingConnections: existing ?? Array.Empty<ConnectionModel>(),
             ExistingGroups: existingGroups ?? Array.Empty<ConnectionGroup>(),
-            Resolutions: resolutions
-                .Select(r => new DuplicateResolution(r.Hostname, r.Action))
-                .ToList());
+            Duplicates: duplicates);
 
     private sealed class CapturingProgress : IProgress<int>
     {
@@ -130,7 +128,7 @@ public sealed class MRemoteNGImportExecutorTests
 
         var executor = new MRemoteNGImportExecutor();
         var result = await executor.PrepareAsync(
-            Request(nodes, existing, resolutions: ("dup.lab.local", DuplicateAction.Skip)),
+            Request(nodes, existing, duplicates: DuplicateAction.Skip),
             null, Ct);
 
         result.SkippedCount.Should().Be(1);
@@ -151,7 +149,7 @@ public sealed class MRemoteNGImportExecutorTests
 
         var executor = new MRemoteNGImportExecutor();
         var result = await executor.PrepareAsync(
-            Request(nodes, existing, resolutions: ("dup.lab.local", DuplicateAction.Rename)),
+            Request(nodes, existing, duplicates: DuplicateAction.Rename),
             null, Ct);
 
         result.ImportedCount.Should().Be(1);
@@ -173,7 +171,10 @@ public sealed class MRemoteNGImportExecutorTests
                 Id = existingId,
                 Name = "Old name",
                 Hostname = "dup.lab.local",
-                Port = 3389,
+                Port = 3390,
+                Username = "old",
+                Tags = ["mine"],
+                CredentialMode = CredentialMode.Prompt,
                 UpdatedAt = beforeUpdated,
             },
         };
@@ -193,7 +194,7 @@ public sealed class MRemoteNGImportExecutorTests
 
         var executor = new MRemoteNGImportExecutor();
         var result = await executor.PrepareAsync(
-            Request(nodes, existing, resolutions: ("dup.lab.local", DuplicateAction.Overwrite)),
+            Request(nodes, existing, duplicates: DuplicateAction.Overwrite),
             null, Ct);
 
         result.ImportedCount.Should().Be(1);
@@ -202,7 +203,10 @@ public sealed class MRemoteNGImportExecutorTests
         result.ConnectionsToSave.Should().HaveCount(1);
 
         var saved = result.ConnectionsToSave[0];
-        saved.Id.Should().Be(existingId, "Overwrite mutates the existing instance in place");
+        saved.Id.Should().Be(existingId);
+        existing[0].Name.Should().Be("Old name", "the original belongs to the store, and saving can still fail");
+        saved.Tags.Should().Equal("mine");
+        saved.CredentialMode.Should().Be(CredentialMode.Prompt, "the file does not say how Deskbridge signs in");
         saved.Name.Should().Be("Updated");
         saved.Port.Should().Be(3390);
         saved.Username.Should().Be("alice");
@@ -211,24 +215,198 @@ public sealed class MRemoteNGImportExecutorTests
     }
 
     [Fact]
-    public async Task PrepareAsync_DuplicateWithNoResolution_AutoRenames()
+    public async Task PrepareAsync_SameServerOnAnotherPort_IsNotADuplicate()
+    {
+        var existing = new List<ConnectionModel>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Existing", Hostname = "gateway.lab.local", Port = 3390 },
+        };
+        var nodes = new List<ImportedNode> { MakeConn("New", "gateway.lab.local") };
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(Request(nodes, existing), null, Ct);
+
+        result.ConnectionsToSave.Should().ContainSingle().Which.Name.Should().Be("New");
+        result.SkippedCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PrepareAsync_TwoEntriesForOneServerInTheFile_AreBothImported()
+    {
+        var nodes = new List<ImportedNode> { MakeConn("As admin", "one.lab.local"), MakeConn("As user", "one.lab.local") };
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(Request(nodes), null, Ct);
+
+        result.ConnectionsToSave.Select(c => c.Name).Should().Equal("As admin", "As user");
+        result.RenamedCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PrepareAsync_Overwrite_ReplacesEachConnectionOnce()
+    {
+        var (admin, user) = (Guid.NewGuid(), Guid.NewGuid());
+        var existing = new List<ConnectionModel>
+        {
+            new() { Id = admin, Name = "As admin", Hostname = "one.lab.local" },
+            new() { Id = user, Name = "As user", Hostname = "one.lab.local" },
+        };
+        var nodes = new List<ImportedNode>
+        {
+            MakeConn("As user", "one.lab.local"), MakeConn("As admin", "ONE.lab.local"), MakeConn("Third", "one.lab.local"),
+        };
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(
+            Request(nodes, existing, duplicates: DuplicateAction.Overwrite), null, Ct);
+
+        result.ConnectionsToSave.Should().HaveCount(3);
+        result.ConnectionsToSave.Single(c => c.Name == "As user").Id.Should().Be(user);
+        result.ConnectionsToSave.Single(c => c.Name == "As admin").Id.Should().Be(admin);
+        result.ConnectionsToSave.Single(c => c.Name == "Third").Id.Should().NotBe(user).And.NotBe(admin);
+    }
+
+    [Theory]
+    [InlineData("bob", "admin")]
+    [InlineData("admin", "bob")]
+    public async Task PrepareAsync_Overwrite_AnotherAccountDoesNotTakeThePlaceOfTheRightOne(string first, string second)
+    {
+        // Passwords are saved per connection, so a mix-up would send one account's to the other.
+        var old = new ConnectionModel { Name = "srv admin", Hostname = "srv", Username = "admin", CredentialMode = CredentialMode.Own };
+        ImportedNode Entry(string user) => MakeConn("srv " + user, "srv") with { Username = user };
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(
+            Request([Entry(first), Entry(second)], [old], duplicates: DuplicateAction.Overwrite), null, Ct);
+
+        result.ConnectionsToSave.Single(c => c.Id == old.Id).Username.Should().Be("admin");
+        result.ConnectionsToSave.Should().ContainSingle(c => c.Username == "bob");
+    }
+
+    [Theory]
+    [InlineData("bob")]
+    [InlineData("bob", "alice")]
+    [InlineData("alice", "bob")]
+    [InlineData(@"CORP\bob")]
+    public async Task PrepareAsync_Overwrite_OneNameWithTwoUsers_FindsTheRightOne(params string[] inFile)
+    {
+        var alice = new ConnectionModel { Name = "srv", Hostname = "srv", Username = "alice" };
+        var bob = new ConnectionModel { Name = "srv", Hostname = "srv", Username = "bob", Domain = "CORP" };
+        var nodes = inFile.Select(user => MakeConn("srv", "srv") with { Username = user }).ToList();
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(
+            Request(nodes, [alice, bob], duplicates: DuplicateAction.Overwrite), null, Ct);
+
+        result.ConnectionsToSave.Select(c => c.Id).Should().Equal(inFile.Select(user => user == "alice" ? alice.Id : bob.Id));
+    }
+
+    [Fact]
+    public async Task PrepareAsync_Overwrite_ARenamedEntryIsFoundByItsUser()
+    {
+        var (admin, bob) = (
+            new ConnectionModel { Name = "a", Hostname = "srv", Username = "admin" },
+            new ConnectionModel { Name = "b", Hostname = "srv", Username = "bob" });
+        var nodes = new List<ImportedNode>
+        {
+            MakeConn("new b", "srv") with { Username = "BOB" }, MakeConn("new a", "srv") with { Username = "admin" },
+        };
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(
+            Request(nodes, [admin, bob], duplicates: DuplicateAction.Overwrite), null, Ct);
+
+        result.ConnectionsToSave.Select(c => (c.Id, c.Name)).Should().BeEquivalentTo([(bob.Id, "new b"), (admin.Id, "new a")]);
+    }
+
+    [Fact]
+    public async Task PrepareAsync_Overwrite_TakesWhatTheFileSays_AndKeepsTheRest()
+    {
+        var old = new ConnectionModel
+        {
+            Name = "Old", Hostname = "one.lab.local", Username = "bob", Notes = "mine", Tags = ["blue"],
+            AuthenticationLevel = 2, EnableCredSspSupport = true, CredentialMode = CredentialMode.Own,
+        };
+        var node = MakeConn("New", "one.lab.local") with
+        {
+            Username = "alice", Description = "In rack 4", AuthenticationLevel = 1, EnableCredSspSupport = false,
+        };
+        var bare = node with { Username = null, Description = null };
+
+        var lab = new ConnectionGroup { Name = "Lab" };
+        async Task<ConnectionModel> Import(ImportedNode n) => (await new MRemoteNGImportExecutor().PrepareAsync(
+            Request([new("Lab", ImportNodeType.Container, null, 3389, null, null, Protocol.Rdp, null, [n])],
+                [old], [lab], duplicates: DuplicateAction.Overwrite), null, Ct)).ConnectionsToSave.Single();
+        var (full, kept) = (await Import(node), await Import(bare));
+
+        (full.Id, full.Name, full.Username, full.Notes).Should().Be((old.Id, "New", "alice", "In rack 4"));
+        (full.AuthenticationLevel, full.EnableCredSspSupport).Should().Be((1u, false));
+        (kept.Username, kept.Notes, kept.CredentialMode).Should().Be(("bob", "mine", CredentialMode.Own));
+        kept.Tags.Should().Equal("blue");
+        full.GroupId.Should().Be(lab.Id);
+        old.Name.Should().Be("Old");
+    }
+
+    [Fact]
+    public async Task PrepareAsync_KeepsNotesAndRdpSettings()
+    {
+        var node = MakeConn("One", "one.lab.local") with
+        {
+            Description = "In rack 4", AuthenticationLevel = 1, EnableCredSspSupport = false,
+        };
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(Request([node]), null, Ct);
+
+        var saved = result.ConnectionsToSave.Should().ContainSingle().Subject;
+        saved.Notes.Should().Be("In rack 4");
+        saved.AuthenticationLevel.Should().Be(1);
+        saved.EnableCredSspSupport.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PrepareAsync_NoHostname_IsReportedAndTheRestGoesOn()
+    {
+        var nodes = new List<ImportedNode> { MakeConn("Broken", null!), MakeConn("Fine", "fine.lab.local") };
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(Request(nodes), null, Ct);
+
+        result.Failures.Should().ContainSingle().Which.ConnectionName.Should().Be("Broken");
+        result.ConnectionsToSave.Should().ContainSingle().Which.Name.Should().Be("Fine");
+    }
+
+    [Fact]
+    public async Task PrepareAsync_FolderWithOnlySkippedConnections_IsNotCreated()
     {
         var existing = new List<ConnectionModel>
         {
             new() { Id = Guid.NewGuid(), Name = "Existing", Hostname = "dup.lab.local" },
         };
-        var nodes = new List<ImportedNode> { MakeConn("New", "dup.lab.local") };
+        ImportedNode Folder(string name, params ImportedNode[] children) =>
+            new(name, ImportNodeType.Container, null, 3389, null, null, Protocol.Rdp, null, children);
+        var nodes = new List<ImportedNode>
+        {
+            Folder("Old", Folder("Older", MakeConn("Dup", "dup.lab.local"))),
+            Folder("Mixed", MakeConn("Dup", "dup.lab.local"), MakeConn("New", "new.lab.local")),
+            Folder("Empty"),
+        };
 
-        var executor = new MRemoteNGImportExecutor();
-        // No resolutions provided — executor falls through the auto-rename branch
-        // (mirrors ImportWizardViewModel.cs:346-352).
-        var result = await executor.PrepareAsync(Request(nodes, existing), null, Ct);
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(Request(nodes, existing), null, Ct);
 
-        result.ImportedCount.Should().Be(1);
-        result.RenamedCount.Should().Be(1);
-        result.SkippedCount.Should().Be(0);
-        result.ConnectionsToSave.Should().HaveCount(1);
-        result.ConnectionsToSave[0].Name.Should().Be("New (imported)");
+        result.GroupsToSave.Select(g => g.Name).Should().BeEquivalentTo("Mixed", "Empty");
+    }
+
+    [Fact]
+    public async Task PrepareAsync_IntoAFolderArrangedByHand_GoesToTheEnd()
+    {
+        var group = new ConnectionGroup { Id = Guid.NewGuid(), Name = "Lab" };
+        var existing = new List<ConnectionModel>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Z", Hostname = "z", GroupId = group.Id, SortOrder = 10 },
+            new() { Id = Guid.NewGuid(), Name = "A", Hostname = "a", GroupId = group.Id, SortOrder = 20 },
+        };
+        var nodes = new List<ImportedNode>
+        {
+            new("Lab", ImportNodeType.Container, null, 3389, null, null, Protocol.Rdp, null,
+                [MakeConn("New 1", "n1"), MakeConn("New 2", "n2")]),
+        };
+
+        var result = await new MRemoteNGImportExecutor().PrepareAsync(Request(nodes, existing, [group]), null, Ct);
+
+        result.ConnectionsToSave.Select(c => c.SortOrder).Should().Equal(30, 40);
     }
 
     [Fact]

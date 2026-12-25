@@ -9,8 +9,8 @@
     d:DataContext="{d:DesignInstance vm:CommandPaletteViewModel}"
     mc:Ignorable="d"
     IsFooterVisible="False"
-    DialogMaxWidth="480"
-    DialogMaxHeight="480">
+    DialogMaxWidth="560"
+    DialogMaxHeight="560">
 
     <!-- BasedOn style for WPF-UI theming (Pitfall 1: ContentDialog subclasses need this). -->
     <ui:ContentDialog.Resources>
@@ -18,13 +18,13 @@
                TargetType="{x:Type local:CommandPaletteDialog}" />
     </ui:ContentDialog.Resources>
 
-    <!-- UI-SPEC §Command Palette Internal Layout: 480 wide, top-anchored via body Margin. -->
-    <DockPanel Width="480" Margin="0,0,0,0">
+    <DockPanel Width="536">
 
         <!-- Search row (48px height, Search icon + TextBox + Esc hint) -->
         <Border DockPanel.Dock="Top"
                 Height="48"
-                Padding="12,0"
+                Padding="8,0"
+                Margin="0,0,0,8"
                 BorderThickness="0,0,0,1"
                 BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
             <Grid VerticalAlignment="Center">
@@ -42,7 +42,8 @@
 
                 <ui:TextBox Grid.Column="1"
                             x:Name="SearchBox"
-                            FontSize="14"
+                            FontSize="{DynamicResource DeskbridgeBodyFontSize}"
+                            PlaceholderText="Search connections and commands"
                             BorderThickness="0"
                             Background="Transparent"
                             Margin="8,0,0,0"
@@ -57,11 +58,16 @@
                         Margin="8,0,0,0"
                         Background="{DynamicResource ControlFillColorSecondaryBrush}">
                     <TextBlock Text="Esc"
-                               FontSize="11"
+                               FontSize="{DynamicResource DeskbridgeSectionFontSize}"
                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                 </Border>
             </Grid>
         </Border>
+
+        <TextBlock DockPanel.Dock="Top" Text="No matches"
+                   Style="{StaticResource BodyMutedStyle}"
+                   HorizontalAlignment="Center" Margin="0,24"
+                   Visibility="{Binding HasNoMatches, Converter={StaticResource BoolToVisibility}}" />
 
         <!-- Result list (bound to CommandPaletteViewModel.Items) -->
         <ListBox x:Name="ResultList"
@@ -73,14 +79,13 @@
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  ScrollViewer.VerticalScrollBarVisibility="Auto">
             <ListBox.ItemContainerStyle>
-                <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
-                    <Setter Property="Padding" Value="0" />
-                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Style TargetType="ListBoxItem" BasedOn="{StaticResource PickListItemStyle}">
+                    <EventSetter Event="PreviewMouseLeftButtonUp" Handler="Row_MouseLeftButtonUp" />
                 </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
                 <DataTemplate DataType="{x:Type vm:CommandPaletteRowViewModel}">
-                    <Border Padding="12,0" Height="40">
+                    <Border Padding="12,4,12,4" MinHeight="44">
                         <Grid VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="24" />
@@ -97,8 +102,10 @@
                                         VerticalAlignment="Center"
                                         Margin="8,0,0,0">
                                 <TextBlock Text="{Binding Title}"
+                                           TextTrimming="CharacterEllipsis"
                                            Style="{StaticResource BodyStyle}" />
                                 <TextBlock Text="{Binding Subtitle}"
+                                           TextTrimming="CharacterEllipsis"
                                            Style="{StaticResource CaptionStyle}"
                                            Visibility="{Binding Subtitle, Converter={StaticResource NullToCollapsed}}" />
                             </StackPanel>
@@ -111,7 +118,7 @@
                                     Background="{DynamicResource ControlFillColorSecondaryBrush}"
                                     Visibility="{Binding Shortcut, Converter={StaticResource NullToCollapsed}}">
                                 <TextBlock Text="{Binding Shortcut}"
-                                           FontSize="11"
+                                           FontSize="{DynamicResource DeskbridgeSectionFontSize}"
                                            Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                             </Border>
                         </Grid>

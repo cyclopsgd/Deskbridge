@@ -116,7 +116,7 @@ public sealed class CommandPaletteViewModelTests
         vm.SearchText = "new";
 
         vm.Items[0].IsCommand.Should().BeTrue();
-        vm.Items[0].Title.Should().Be("New Connection");
+        vm.Items[0].Title.Should().Be("New connection");
         vm.Items.Skip(1).Should().OnlyContain(r => !r.IsCommand);
     }
 
@@ -139,7 +139,7 @@ public sealed class CommandPaletteViewModelTests
 
         // No command matches "a" (new/settings/disconnect all/quick - none contain "a"
         // as a substring of alias or title... actually "a" IS a substring of "Add" alias
-        // and "disconnect all" alias and "New Connection" title) — so filter only
+        // and "disconnect all" alias and "New connection" title) — so filter only
         // connection rows and check they're in the same order Search returned.
         var connectionRows = vm.Items.Where(r => !r.IsCommand).ToArray();
         connectionRows.Should().HaveCount(3);
@@ -167,7 +167,7 @@ public sealed class CommandPaletteViewModelTests
     }
 
     [Fact]
-    public async Task ExecuteSelectedAsync_ConnectionRow_PublishesConnectionRequestedEvent()
+    public async Task Pick_ConnectionRow_ConnectsWhenRun()
     {
         var conn = Conn("srv01", "srv01.example");
         var query = Substitute.For<IConnectionQuery>();
@@ -180,13 +180,15 @@ public sealed class CommandPaletteViewModelTests
         var connRow = vm.Items.First(r => !r.IsCommand);
         vm.SelectedItem = connRow;
 
-        await vm.ExecuteSelectedAsync();
+        vm.Pick().Should().BeTrue();
+        bus.DidNotReceiveWithAnyArgs().Publish<ConnectionRequestedEvent>(default!);  // the palette is still open
+        await vm.Picked!.ExecuteAsync();
 
         bus.Received(1).Publish(Arg.Is<ConnectionRequestedEvent>(e => e.Connection.Id == conn.Id));
     }
 
     [Fact]
-    public async Task ExecuteSelectedAsync_CommandRow_InvokesCommandDelegate()
+    public async Task Pick_CommandRow_RunsTheCommandWhenRun()
     {
         var invoked = false;
         var palette = new CommandPaletteService(
@@ -202,13 +204,15 @@ public sealed class CommandPaletteViewModelTests
         var newConnRow = vm.Items.Single(r => r.IsCommand && r.CommandId == "new-connection");
         vm.SelectedItem = newConnRow;
 
-        await vm.ExecuteSelectedAsync();
+        vm.Pick().Should().BeTrue();
+        invoked.Should().BeFalse("the palette is still open");
+        await vm.Picked!.ExecuteAsync();
 
         invoked.Should().BeTrue();
     }
 
     [Fact]
-    public async Task ExecuteSelectedAsync_NullSelection_IsNoOp_DoesNotThrow()
+    public void Pick_WithoutASelection_PicksNothing()
     {
         var query = Substitute.For<IConnectionQuery>();
         query.GetRecent(Arg.Any<int>()).Returns(Array.Empty<ConnectionModel>());
@@ -216,8 +220,50 @@ public sealed class CommandPaletteViewModelTests
         var vm = new CommandPaletteViewModel(query, RealPalette(), Substitute.For<IEventBus>());
         vm.SelectedItem = null;
 
-        var act = () => vm.ExecuteSelectedAsync();
-        await act.Should().NotThrowAsync();
+        vm.Pick().Should().BeFalse();
+        vm.Picked.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("connect", "quick-connect")]   // not Disconnect All, which closes every session
+    [InlineData("disconnect", "disconnect-all")]
+    [InlineData("new", "new-connection")]
+    [InlineData("settings", "settings")]
+    public void Typing_SelectsTheCommandThatWasMeant(string typed, string expected)
+    {
+        var query = Substitute.For<IConnectionQuery>();
+        query.GetRecent(Arg.Any<int>()).Returns([]);
+        query.Search(Arg.Any<string>()).Returns([]);
+        var vm = new CommandPaletteViewModel(query, RealPalette(), Substitute.For<IEventBus>()) { SearchText = typed };
+
+        vm.SelectedItem!.CommandId.Should().Be(expected);
+    }
+
+    [Fact]
+    public void ArrowKeys_MoveTheSelection_AndStopAtBothEnds()
+    {
+        var query = Substitute.For<IConnectionQuery>();
+        query.GetRecent(Arg.Any<int>()).Returns([]);
+        var vm = new CommandPaletteViewModel(query, RealPalette(), Substitute.For<IEventBus>());
+
+        vm.MoveSelection(-1);
+        vm.SelectedItem.Should().Be(vm.Items[0]);
+        vm.MoveSelection(1);
+        vm.SelectedItem.Should().Be(vm.Items[1]);
+        vm.MoveSelection(100);
+        vm.SelectedItem.Should().Be(vm.Items[^1]);
+    }
+
+    [Fact]
+    public void NothingFound_SaysSo_AndPicksNothing()
+    {
+        var query = Substitute.For<IConnectionQuery>();
+        query.GetRecent(Arg.Any<int>()).Returns([]);
+        query.Search(Arg.Any<string>()).Returns([]);
+        var vm = new CommandPaletteViewModel(query, RealPalette(), Substitute.For<IEventBus>()) { SearchText = "zzzz" };
+
+        vm.HasNoMatches.Should().BeTrue();
+        vm.Pick().Should().BeFalse();
     }
 
     [Fact]
@@ -264,7 +310,7 @@ public sealed class CommandPaletteViewModelTests
 
         var row = new CommandPaletteRowViewModel(cmd, 100);
 
-        row.Title.Should().Be("New Connection");
+        row.Title.Should().Be("New connection");
         row.Icon.Should().Be(SymbolRegular.Add24);
         row.Shortcut.Should().Be("Ctrl+N");
         row.IsCommand.Should().BeTrue();

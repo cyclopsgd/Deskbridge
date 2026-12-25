@@ -14,30 +14,23 @@
     <Thickness x:Key="FormFieldLabelMargin">0,0,0,4</Thickness>
     <Thickness x:Key="FormFieldSpacing">0,0,0,12</Thickness>
     <Thickness x:Key="SectionSpacing">0,0,0,16</Thickness>
-    <Thickness x:Key="SectionLabelMargin">0,8,0,4</Thickness>
-    <!-- Section label preceded by another section (16px separation vs 8px lead-in) -->
-    <Thickness x:Key="SectionLabelMarginBetween">0,16,0,4</Thickness>
-    <Thickness x:Key="CardPadding">12</Thickness>
-    <Thickness x:Key="CardPaddingLarge">16</Thickness>
-    <Thickness x:Key="PanelContentMargin">12,8,12,12</Thickness>
-    <Thickness x:Key="DialogContentMargin">16,12</Thickness>
-    <Thickness x:Key="StatusBarContentMargin">8,0</Thickness>
+    <!-- No side margin: ContentDialog already insets its content, title and buttons alike -->
+    <Thickness x:Key="DialogContentMargin">0,4,0,8</Thickness>
+    <Thickness x:Key="DialogTabMargin">0,14,0,8</Thickness>
 
-    <!-- Numeric values for non-Thickness usage (Height, Width, FontSize).
-         Chrome sizes (audit U10): consumed by MainWindow.xaml (TitleBarHeight,
-         TabBarHeight, IconRailWidth, PanelWidth, StatusBarHeight) and
-         ConnectionTreeControl.xaml (RowHeight). These are the single authority
-         for the fixed shell dimensions in the design skill (32/36/240/30/22/28). -->
-    <sys:Double x:Key="SpacingUnit">4</sys:Double>
-    <sys:Double x:Key="RowHeight">28</sys:Double>
-    <sys:Double x:Key="TabBarHeight">30</sys:Double>
-    <sys:Double x:Key="TitleBarHeight">32</sys:Double>
-    <sys:Double x:Key="IconRailWidth">36</sys:Double>
-    <sys:Double x:Key="PanelWidth">240</sys:Double>
-    <sys:Double x:Key="StatusBarHeight">22</sys:Double>
+    <!-- Sizes of the window and its parts. MainWindow.xaml and ConnectionTreeControl.xaml use these
+         rather than numbers of their own. -->
+    <sys:Double x:Key="TitleBarHeight">44</sys:Double>
+    <sys:Double x:Key="FullscreenTabStripHeight">38</sys:Double>
+    <sys:Double x:Key="TabHeight">34</sys:Double>
+    <sys:Double x:Key="RowHeight">34</sys:Double>
+    <sys:Double x:Key="ControlHeight">32</sys:Double>
 
-    <!-- Corner radii (from design system) -->
+    <!-- Corner radii: controls and rows, cards, and the edges the tabs and pages share -->
     <CornerRadius x:Key="ControlCornerRadiusValue">4</CornerRadius>
+    <CornerRadius x:Key="RowCornerRadius">5</CornerRadius>
     <CornerRadius x:Key="OverlayCornerRadiusValue">8</CornerRadius>
+    <CornerRadius x:Key="TabCornerRadius">8,8,0,0</CornerRadius>
+    <CornerRadius x:Key="PageCornerRadius">8,0,0,0</CornerRadius>
 
 </ResourceDictionary>

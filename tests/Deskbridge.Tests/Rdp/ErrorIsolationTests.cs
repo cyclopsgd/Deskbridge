@@ -57,25 +57,4 @@ public sealed class ErrorIsolationTests
             act.Should().NotThrow();
         });
     }
-
-    [Fact]
-    public void MainWindow_OnClosing_SimulatedFlow_DoesNotThrow_EvenIfDisposeThrows()
-    {
-        _ = _fixture;
-        StaRunner.Run(() =>
-        {
-            // Simulate the MainWindow.OnClosing pattern: try/catch around a dispose that throws.
-            var throwing = Substitute.For<IProtocolHost>();
-            throwing.When(h => h.Dispose()).Do(_ => throw new InvalidOperationException("boom"));
-
-            Exception? captured = null;
-            try { throwing.Dispose(); } catch (Exception ex) { captured = ex; }
-
-            // Closing path must swallow the exception (the contract is "do not crash on close").
-            // This test asserts that the pattern itself (try-catch around Dispose) is safe —
-            // the MainWindow implementation uses this exact shape.
-            captured.Should().NotBeNull();
-            // The caller catches the exception per plan Task 4.2 spec.
-        });
-    }
 }

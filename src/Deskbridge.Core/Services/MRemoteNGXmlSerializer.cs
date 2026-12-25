@@ -139,7 +139,14 @@ public static class MRemoteNGXmlSerializer
         w.WriteAttributeString("Username", c.Username ?? string.Empty);
         w.WriteAttributeString("Domain", c.Domain ?? string.Empty);
         w.WriteAttributeString("Password", string.Empty);      // MIG-03
-        w.WriteAttributeString("Description", c.Notes ?? string.Empty);
+        w.WriteAttributeString("Descr", c.Notes ?? string.Empty);
+        w.WriteAttributeString("RDPAuthenticationLevel", c.AuthenticationLevel switch
+        {
+            0 => "NoAuth",
+            1 => "AuthRequired",
+            _ => "WarnOnFailedAuth",
+        });
+        w.WriteAttributeString("UseCredSsp", c.EnableCredSspSupport ? "true" : "false");
         w.WriteAttributeString("Icon", "mRemoteNG");
         w.WriteAttributeString("Panel", "General");
         w.WriteEndElement();

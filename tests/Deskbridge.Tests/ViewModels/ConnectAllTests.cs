@@ -40,7 +40,7 @@ public sealed class ConnectAllTests
         var store = Substitute.For<IConnectionStore>();
         var query = Substitute.For<IConnectionQuery>();
         var creds = Substitute.For<ICredentialService>();
-        var dialogs = Substitute.For<IContentDialogService>();
+        var dialogs = Substitute.For<Deskbridge.Services.IDialogCoordinator>();
         var snackbar = Substitute.For<ISnackbarService>();
         var provider = Substitute.For<IServiceProvider>();
         var bus = Substitute.For<IEventBus>();
@@ -57,7 +57,7 @@ public sealed class ConnectAllTests
 
         var sut = new ConnectionTreeViewModel(
             store, query, creds, dialogs, snackbar, provider, bus, tab,
-            new AirspaceSwapper(), new FakeDebouncer(), windowState);
+            new FakeDebouncer(), windowState);
 
         return (sut, bus, tab, store, windowState);
     }
@@ -88,6 +88,10 @@ public sealed class ConnectAllTests
         // projected (3 + 2 = 5) ≤ threshold (100) → no confirm → publishes for both descendants.
         await sut.ConnectAllCommand.ExecuteAsync(group);
         bus.Received(2).Publish(Arg.Any<ConnectionRequestedEvent>());
+
+        // ...and again: the first time leaves nothing behind that blocks the second.
+        await sut.ConnectAllCommand.ExecuteAsync(group);
+        bus.Received(4).Publish(Arg.Any<ConnectionRequestedEvent>());
     }
 
     [Fact]
@@ -103,6 +107,17 @@ public sealed class ConnectAllTests
 
         // Confirm gate not satisfiable headless → nothing published.
         bus.DidNotReceive().Publish(Arg.Any<ConnectionRequestedEvent>());
+    }
+
+    [Fact]
+    public async Task WarningSwitchedOff_NeverAsks()
+    {
+        var (sut, bus, tab, store, _) = BuildSut(new BulkOperationsRecord(true, 0));
+        tab.TryGetExistingTab(Arg.Any<Guid>(), out Arg.Any<IProtocolHost>()).Returns(false);
+
+        await sut.ConnectAllCommand.ExecuteAsync(BuildGroup(store, Guid.NewGuid(), Guid.NewGuid()));
+
+        bus.Received(2).Publish(Arg.Any<ConnectionRequestedEvent>());
     }
 
     [Fact]

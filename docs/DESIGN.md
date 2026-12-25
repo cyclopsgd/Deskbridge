@@ -4,6 +4,8 @@
 
 ---
 
+> **Deskbridge's own window** is described in `REFERENCE.md` under *UI Design*. Its sizes are in `Resources/SpacingResources.xaml`, its colours in `Resources/CardAndPanelStyles.xaml`, text styles in `Resources/TypographyStyles.xaml`, and the few controls WPF-UI does not have in `Resources/ControlStyles.xaml`. Use those instead of numbers and colours in a view. The rest of this guide is about WPF-UI in general.
+
 ## 1. Project bootstrap and dark theme configuration
 
 Every WPF-UI application requires two resource dictionaries in App.xaml and a code-behind call to ensure the theme applies reliably at startup.
@@ -172,6 +174,8 @@ The code-behind class **must** inherit from `FluentWindow`, not `Window`. The `S
 
 The `Header` property holds left-side custom content; `TrailingContent` holds right-side content before the window buttons. Both areas are hit-test visible (fixed in PR #1366), so buttons and text boxes work correctly. Elements placed **outside** the TitleBar control but overlapping the title bar area will not receive mouse events — always use the designated content slots.
 
+> **In Deskbridge** the tabs lie over the title bar all the same, because the slots leave no room for a strip that scrolls. `MainWindow.OnTitleBarMessage` answers `WM_NCHITTEST` itself: where the strip has something to click it returns `HTCLIENT`, everywhere else WPF-UI decides, so the empty part still drags the window. WPF-UI finds its own window buttons by position, even when the title bar is collapsed; it needs `IsHitTestVisible="False"` in full screen, or the invisible close button still closes the window.
+
 ---
 
 ## 3. Every control you need, with exact XAML
@@ -247,6 +251,8 @@ The `Appearance` property accepts: **Primary**, **Secondary**, **Info**, **Succe
 `Severity` options: **Informational**, **Success**, **Warning**, **Error**. The `IsOpen` property controls visibility and supports two-way binding.
 
 ### Snackbar — transient toast notifications
+
+> **In Deskbridge:** there is no `SnackbarPresenter`. A snackbar inside the window would be hidden behind live RDP sessions, so `ToastSnackbarService` implements `ISnackbarService` and sends everything to the app's own toast stack (`ToastStackControl`), which sits in a popup. Dialogs go through `IDialogCoordinator`, never straight to `IContentDialogService`. The rest of this section is about WPF-UI in general.
 
 Place a `<ui:SnackbarPresenter x:Name="SnackbarPresenter" />` in your main window Grid. Then show notifications from code:
 
@@ -458,7 +464,7 @@ WPF-UI follows the **Windows 11 Fluent Design spacing ramp** — all spacing in 
 
 | Element | Recommended height | Notes |
 |---------|-------------------|-------|
-| TitleBar (compact) | **32px** | Set `Height="32"` explicitly; default renders ~36-40px |
+| TitleBar (compact; Deskbridge uses 44px for its tabs) | **32px** | Set `Height="32"` explicitly; default renders ~36-40px |
 | TitleBar (standard) | **40px** | Default auto-sized height |
 | NavigationViewItem | **36–40px** | Fixed internally by the control template |
 | Compact pane width | **48px** | `CompactPaneLength` default; matches WinUI |

@@ -25,11 +25,15 @@ public partial class CredentialPromptDialog : ContentDialog
     /// <summary>Password or PIN entered by the user (read after dialog closes).</summary>
     public string EnteredPassword => _isPinMode ? PinField.Pin : PasswordBox.Password;
 
+    /// <summary>Save the password for next time.</summary>
+    public bool Remember => RememberBox.IsChecked == true;
+
     public CredentialPromptDialog(
         ContentDialogHost dialogHost,
         string hostname,
         string? prefillUsername = null,
-        string? prefillDomain = null)
+        string? prefillDomain = null,
+        bool canRemember = false)
         : base(dialogHost)
     {
         InitializeComponent();
@@ -42,8 +46,8 @@ public partial class CredentialPromptDialog : ContentDialog
         if (!string.IsNullOrEmpty(prefillDomain))
             DomainBox.Text = prefillDomain;
 
-        // Pitfall 8: intercept Enter in TextBox/PasswordBox to prevent premature
-        // Primary button activation.
+        if (canRemember) RememberBox.Visibility = System.Windows.Visibility.Visible;
+
         PreviewKeyDown += Dialog_PreviewKeyDown;
 
         // Focus the appropriate field on load: if username is pre-filled, focus
@@ -79,7 +83,7 @@ public partial class CredentialPromptDialog : ContentDialog
         UsernameBox.Visibility = System.Windows.Visibility.Collapsed;
         DomainBox.Visibility = System.Windows.Visibility.Collapsed;
         // Also hide the labels above them
-        foreach (var child in ((System.Windows.Controls.StackPanel)Content).Children)
+        foreach (var child in Fields.Children)
         {
             if (child is System.Windows.Controls.TextBlock tb &&
                 (tb.Text == "Username" || tb.Text == "Domain"))
@@ -89,14 +93,11 @@ public partial class CredentialPromptDialog : ContentDialog
         Loaded += (_, _) => PasswordBox.Focus();
     }
 
-    /// <summary>
-    /// Pitfall 8 (WPF-UI Discussion #1404): Enter inside a TextBox or PasswordBox
-    /// prematurely triggers the Primary button. Suppress Enter for TextBox; allow
-    /// Enter in PasswordBox to submit (natural UX for password fields).
-    /// </summary>
+    /// <summary>Enter in the user name goes on to the password. In the password it signs in.</summary>
     private void Dialog_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && Keyboard.FocusedElement is System.Windows.Controls.TextBox)
-            e.Handled = true;
+        if (e.Key != Key.Enter || !UsernameBox.IsKeyboardFocusWithin) return;
+        PasswordBox.Focus();
+        e.Handled = true;
     }
 }

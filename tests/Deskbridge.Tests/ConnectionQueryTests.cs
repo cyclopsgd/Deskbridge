@@ -14,6 +14,7 @@ public sealed class ConnectionQueryTests
             new()
             {
                 Name = "prod-server-01",
+                LastUsedAt = new DateTime(2026, 4, 20, 0, 0, 0, DateTimeKind.Utc),
                 Hostname = "10.0.0.1",
                 Tags = ["production"],
                 GroupId = TestGroupId,
@@ -22,6 +23,7 @@ public sealed class ConnectionQueryTests
             new()
             {
                 Name = "dev-server-01",
+                LastUsedAt = new DateTime(2026, 4, 12, 0, 0, 0, DateTimeKind.Utc),
                 Hostname = "192.168.1.100",
                 Tags = ["development"],
                 UpdatedAt = new DateTime(2026, 4, 10, 0, 0, 0, DateTimeKind.Utc)
@@ -37,6 +39,7 @@ public sealed class ConnectionQueryTests
             new()
             {
                 Name = "staging-db",
+                LastUsedAt = new DateTime(2026, 4, 15, 0, 0, 0, DateTimeKind.Utc),
                 Hostname = "10.0.1.50",
                 Tags = ["staging", "database"],
                 UpdatedAt = new DateTime(2026, 4, 8, 0, 0, 0, DateTimeKind.Utc)
@@ -139,15 +142,11 @@ public sealed class ConnectionQueryTests
     }
 
     [Fact]
-    public void GetRecent_ReturnsOrderedByUpdateTime()
+    public void GetRecent_HasTheLastUsedFirst_AndLeavesOutWhatWasNeverUsed()
     {
         var service = CreateService();
-        var results = service.GetRecent(3);
 
-        results.Should().HaveCount(3);
-        // Most recent first: dev-server-01 (Apr 10), staging-db (Apr 8), web-server (Apr 5)
-        results[0].Name.Should().Be("dev-server-01");
-        results[1].Name.Should().Be("staging-db");
-        results[2].Name.Should().Be("web-server");
+        service.GetRecent(5).Select(c => c.Name).Should().Equal("prod-server-01", "staging-db", "dev-server-01");
+        service.GetRecent(2).Select(c => c.Name).Should().Equal("prod-server-01", "staging-db");
     }
 }

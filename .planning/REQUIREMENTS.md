@@ -220,7 +220,7 @@ Deferred to future releases. Tracked but not in current roadmap.
 **: User can select multiple connections and open a bulk edit dialog that shows shared/divergent fields with per-field enable checkboxes
 
 #### Uninstall Cleanup
-- [ ] **UNINST-01**: User's application data (%AppData%/Deskbridge) is preserved by default on uninstall, fixing the current unconditional delete bug in the Velopack hook
+- [x] **UNINST-01**: User's application data (%AppData%/Deskbridge) is preserved by default on uninstall, fixing the current unconditional delete bug in the Velopack hook
 
 ### v1.4 -- Enterprise
 
@@ -376,7 +376,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | BULK-01 | Phase 23 | Complete |
 | BULK-02 | Phase 23 | Complete |
 | BULK-03 | Phase 23 | Complete |
-| UNINST-01 | Phase 24 | Pending |
+| UNINST-01 | Phase 24 | Complete |
 
 **Coverage:**
 - v1 requirements: 71 total (all mapped)
