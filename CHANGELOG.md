@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0]
+
 ### Update by hand from 1.2.5
 
 The update notice in 1.2.5 and earlier does not work. Download the installer of the new version

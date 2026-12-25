@@ -24,7 +24,8 @@ from these packages.
   git tag: `-p:Version=${TAG#v}` (see `.github/workflows/build.yml`).
 - The latest released version is the newest `v*` tag (`v1.2.5` when this was written).
 - `CHANGELOG.md` has no entries for v1.0.1 to v1.2.4. Changes since the last release are under
-  `[Unreleased]`; rename that section when cutting a release.
+  `[Unreleased]`. When cutting a release, give them a heading of their own such as `## [1.3.0]`: the
+  release job puts that section on the download page.
 - SemVer2 (required by Velopack). A tag **without** a prerelease suffix (`v1.0.0`) ships to
   the **stable** channel; a tag **with** a suffix (`v1.1.0-beta.1`) ships to **beta** as a
   GitHub pre-release. The channel split is driven purely by the presence of a `-` in the
@@ -44,11 +45,31 @@ Releases are **tag-triggered, not push-triggered.**
 So to cut a real release:
 
 ```bash
-# 1. make sure main is green and CHANGELOG.md is updated
+# 1. make sure main is green and CHANGELOG.md has a section for this version
+git checkout main && git pull
 git tag v1.3.0            # or v1.3.0-beta.1 for a beta
 git push origin v1.3.0
 # 2. GitHub Actions builds + publishes the Release automatically
 ```
+
+Don't make the release on the GitHub website instead: `vpk upload` stops when there already is a
+release for the tag.
+
+### Still to do for 1.3.0
+
+Everything is on `main` and the changelog is ready. These could not be tested automatically, so try
+them with the exe from the latest `main` build (Actions > Build > Artifacts) before pushing the tag.
+Copy `%AppData%\Deskbridge` somewhere first; the exe uses the real connections.
+
+- [ ] Connect to a real server, also one without a trusted certificate.
+- [ ] Give a wrong password, then the right one with *Remember this password* ticked, and connect again.
+- [ ] Interrupt the network for a moment and see the session come back.
+- [ ] Full screen with F11, with a session open, and back.
+
+And with the published installer:
+
+- [ ] Run `Setup.exe` over an installed 1.2.5. The connections are still there. Never uninstall 1.2.5
+      first: its uninstaller deletes them.
 
 ## Building locally (what you run by hand)
 

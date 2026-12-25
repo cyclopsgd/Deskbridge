@@ -117,12 +117,27 @@ jobs:
           --channel ${{ steps.channel.outputs.channel }}
           --token ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Release notes from the changelog
+        # Shown on the download page. Without a section for this version they only link to the changelog.
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v heading="## [$VERSION]" '
+            /^## \[/ { on = (index($0, heading) == 1); next }
+            on
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md)." > release-notes.md
+          fi
+
       - name: Pack
         run: >
           vpk pack
           -u Deskbridge
           -v ${{ steps.version.outputs.version }}
           -p publish
+          --releaseNotes release-notes.md
           --packTitle "Deskbridge"
           --channel ${{ steps.channel.outputs.channel }}
 
